@@ -1,8 +1,5 @@
-"""
-Orchestration package for multi-agent browser automation using LangGraph.
-"""
+"""Browser orchestration contracts, independent of the dashboard."""
 
-from orchestration.state import AgentState, StepRecord, ExtractedItem
+from .state import AgentState, Evidence, ExecutionResult, StepRecord, WorkflowStatus
 
-__all__ = ["AgentState", "StepRecord", "ExtractedItem"]
-
+__all__ = ["AgentState", "Evidence", "ExecutionResult", "StepRecord", "WorkflowStatus"]

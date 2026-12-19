@@ -10,6 +10,8 @@ __pycache__/
 *$py.class
 *.so
 .pytest_cache/
+.coverage
+htmlcov/
 .mypy_cache/
 
 # Sensitive files / Secrets
@@ -41,3 +43,5 @@ Desktop.ini
 # IDE and editors
 .vscode/
 .idea/
+
+README.md

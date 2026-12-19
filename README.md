@@ -1,163 +1,81 @@
 # Browser-MCP Multi-Agent Orchestrator
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
-[![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
-[![Model Context Protocol](https://img.shields.io/badge/Protocol-MCP%20(Model%20Context%20Protocol)-purple.svg)](https://modelcontextprotocol.io/)
-[![Playwright](https://img.shields.io/badge/Engine-Playwright%20MCP-green.svg)](https://playwright.dev/)
-[![Streamlit](https://img.shields.io/badge/Interface-Streamlit-red.svg)](https://streamlit.io/)
+Phase 01 is an in-memory, read-only browser research workflow. LangGraph coordinates four roles, Playwright MCP supplies browser observations, and Streamlit displays progress and results. Each run uses one configured model from Groq or OpenAI.
 
-A deterministic, multi-agent web automation engine powered by **LangGraph state machines**, the **Model Context Protocol (MCP)**, and **Playwright**. This system orchestrates specialized LLM agent nodes with isolated tool boundaries, cyclic state validation, and real-time execution telemetry to eliminate agent hallucinations and unbounded browser loops.
+![Earlier Streamlit demonstration of a GitHub Trending run](assets/Browser-Multi-Agent-Orchestrator-11-04-2026_04_29_PM.png)
 
----
+The screenshot shows an earlier version of the dashboard.
 
-### Live Execution Demo
+## Install and run
 
-<p align="center">
-  <img src="https://github.com/krishnna05/Browser-MCP-Orchestrator/blob/main/assets/Browser-Multi-Agent-Orchestrator-11-04-2026_04_29_PM.png?raw=true" alt="Browser-MCP Multi-Agent Orchestrator Live Execution Telemetry and Summary Report" width="900" />
-</p>
+Use Python 3.10+ and Node.js with npm and npx. From PowerShell, run the following commands. Skip cloning and virtual environment creation in an existing checkout.
 
-*Figure 1: Live execution telemetry and structured execution summary showing real-time agent dispatching, Playwright MCP tool evaluation, and final markdown report generation for GitHub trending repositories.*
-
----
-
-## Architecture & State Machine
-
-The orchestration layer leverages a directed, cyclic **LangGraph state machine** with role-partitioned actors, deterministic routing, and closed-loop evaluation.
-
-```mermaid
-flowchart TD
-    START([START]) --> Supervisor[Supervisor / Planner]
-
-    subgraph StateMachine["LangGraph Cyclical State Machine"]
-        Supervisor -->|Route: navigator| Navigator[Navigator Node]
-        Supervisor -->|Route: extractor| Extractor[Extractor Node]
-        Supervisor -->|Route: evaluator / max iterations| Evaluator[Evaluator Node]
-
-        Navigator -->|State Update & Feedback| Supervisor
-        Extractor -->|Extracted DOM / Viewport Data| Evaluator
-
-        Evaluator -->|is_complete == False: Missing Requirements| Supervisor
-    end
-
-    Evaluator -->|is_complete == True: Final Summary Generated| END([END / Report Ready])
-
-    classDef supervisorStyle fill:#4A154B,stroke:#9E69A8,stroke-width:2px,color:#fff;
-    classDef navigatorStyle fill:#1F4E79,stroke:#5DADE2,stroke-width:2px,color:#fff;
-    classDef extractorStyle fill:#B7950B,stroke:#F4D03F,stroke-width:2px,color:#fff;
-    classDef evaluatorStyle fill:#196F3D,stroke:#58D68D,stroke-width:2px,color:#fff;
-    classDef boundaryStyle fill:#2C3E50,stroke:#BDC3C7,stroke-width:2px,color:#fff;
-
-    class Supervisor supervisorStyle;
-    class Navigator navigatorStyle;
-    class Extractor extractorStyle;
-    class Evaluator evaluatorStyle;
-    class START,END boundaryStyle;
-```
-
-### Deterministic Routing Rules
-- **Supervisor (Planner):** Analyzes objective satisfaction, active URL, past execution history, and missing data. Outputs a structured `SupervisorDecision` routing exclusively to `navigator`, `extractor`, or `evaluator`. Enforces a strict iteration budget (`MAX_GRAPH_ITERATIONS = 8`) to guarantee termination.
-- **Navigator (Actor):** Bound strictly to action tools (`navigate`, `click`, `type`, `fill_form`, `press_key`, `hover`, `tabs`). Executes interactions and immediately yields control back to the **Supervisor** to reassess the mutated page state.
-- **Extractor (Actor):** Bound strictly to inspection tools (`snapshot`, `take_screenshot`, `evaluate`, `find`, `console_messages`, `network_requests`). Captures structured DOM snapshots and passes data directly to the **Evaluator**.
-- **Evaluator (Summarizer & Verifier):** Uses structured Pydantic outputs (`EvaluatorDecision`) to objectively judge whether gathered artifacts fulfill user requirements. If incomplete, generates targeted `missing_requirements` and loops back to the **Supervisor**; if complete, compiles the final user-facing Markdown report.
-
----
-
-## Engineering Narrative
-
-### Situation
-Modern LLM-based autonomous web agents routinely suffer from tool bloat, context drift, and non-deterministic execution loops when given unrestricted access to browser primitives. Monolithic agents frequently hallucinate CSS selectors, click buttons prematurely before page readiness, or endlessly re-navigate without verifying if required data has already been captured.
-
-### Task
-Architect an enterprise-ready, observable web automation engine that:
-1. Enforces **strict separation of concerns** between planning, browser interaction, DOM parsing, and data validation.
-2. Eliminates tool pollution by isolating tool schemas per agent role.
-3. Implements **deterministic termination conditions** and iterative feedback loops to guarantee convergence on complex multi-step scraping and automation tasks.
-4. Provides **production-grade observability** to stream intermediate execution telemetry to human operators in real time.
-
-### Action
-- **Role-Based Agent Partitioning:** Dissected browser capabilities into dedicated agent nodes (Supervisor, Navigator, Extractor, Evaluator). Built dynamic schema partitioning via `partition_mcp_tools()`, ensuring actors are strictly physically prohibited from accessing unauthorized tool subsets (e.g., Navigator cannot execute DOM snapshots; Extractor cannot issue clicks).
-- **Strongly Typed Graph State with Reducers:** Defined `AgentState` using Python `TypedDict` and `operator.add` reducers. All intermediate steps, tool arguments, execution statuses, and extracted artifacts accumulate append-only across node boundaries without mutating or overwriting historical traces.
-- **Model Context Protocol (MCP) Standard:** Deployed the official `@playwright/mcp` server as an out-of-process subprocess managed over JSON-RPC. This decouples browser lifecycle management from LLM inference, ensuring clean session teardowns, sandboxed environments, and native Playwright stability.
-- **Structured Output Contracts:** Standardized inter-agent coordination through Pydantic schemas (`SupervisorDecision`, `EvaluatorDecision`) using constrained LLM output parsing, eliminating free-form conversational ambiguity.
-
-### Result
-- **Zero Tool Pollution:** Completely eliminated invalid tool call attempts by restricting exposed OpenAI function schemas per node.
-- **Loop Prevention & Fault Recovery:** Bounded graph executions to 8 discrete cycles with automatic fallback summaries on rate limits or graph timeouts.
-- **Sub-Second Telemetry Streaming:** Leveraged asynchronous generator patterns (`astream`) to pipe micro-events into Streamlit's UI, allowing operators to trace tool invocations, DOM mutations, and agent rationale with zero UI freezing.
-
----
-
-## Technical Stack & System Design
-
-| Component | Technology | Implementation Detail |
-|---|---|---|
-| **Workflow Orchestration** | LangGraph (`StateGraph`) | Cyclic state machine implementing conditional routing, append-only reducers, and iteration limits. |
-| **Agent Protocol** | Anthropic Model Context Protocol (MCP) | JSON-RPC client-server integration managing headless browser runtimes via `@playwright/mcp`. |
-| **Browser Engine** | Playwright | High-performance headless browser automation handling client-side navigation, rendering, and DOM evaluation. |
-| **LLM Inference & Routing** | ChatGroq / OpenAI SDK | Structured JSON schema generation (`with_structured_output`) powered by Groq (`gpt-oss-120b`) and OpenAI. |
-| **State Validation** | Pydantic v2 & `TypedDict` | Type-safe state contracts (`AgentState`, `StepRecord`, `ExtractedItem`) with deterministic schema validation. |
-| **User Interface & Streaming** | Streamlit | Asynchronous event loop dispatching with live streaming progress, status badges, and expandable node history. |
-| **Configuration & Secrets** | PyYAML & Dotenv | Hierarchical credential management prioritizing environment variables over local configuration manifests. |
-
----
-
-## Observable MLOps & Real-Time Telemetry
-
-Debugging multi-agent systems in production requires complete transparency into intermediate agent reasoning, tool payloads, and browser transitions. This system treats **observability as a first-class architectural requirement**:
-
-1. **Async Event-Driven Telemetry:**
-   `stream_orchestrator_execution()` consumes LangGraph's `astream()` output, translating raw node state deltas into standardized telemetry payloads (`telemetry`, `complete`, `error`).
-2. **Real-Time UI Reflection:**
-   Streamlit's `st.status` and `st.container` components update dynamically upon each graph event. Operators can watch the Supervisor formulate plans, inspect Navigator URLs in-transit, and observe Extractor DOM snapshots without waiting for workflow completion.
-3. **Structured Audit Trail:**
-   Every tool call, parameter dictionary, execution duration, and truncated output (up to 800 chars) is indexed into `intermediate_steps` with UTC ISO timestamps. The **Intermediate Execution Trace** panel provides full post-mortem inspection for performance profiling and prompt debugging.
-
----
-
-## Getting Started
-
-### 1. Prerequisites
-- **Python:** 3.10 or higher
-- **Node.js:** v18 or higher (required for `npx @playwright/mcp`)
-- **API Key:** A free API key from [Groq Console](https://console.groq.com) or an [OpenAI API Key](https://platform.openai.com)
-
-### 2. Installation
-
-Clone the repository and install Python dependencies:
-```bash
-git clone https://github.com/your-username/Browser-MCP-Orchestrator.git
+```powershell
+git clone https://github.com/krishnna05/Browser-MCP-Orchestrator.git
 cd Browser-MCP-Orchestrator
-
-# Create and activate virtual environment
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npx --yes @playwright/mcp@latest --version
+npx --yes playwright install chromium
 ```
 
-Ensure Playwright MCP dependencies are available:
-```bash
-npx -y @playwright/mcp@latest --version
+The local MCP server command and arguments come from `mcp.servers.playwright` in `mcp_agent.config.yaml`. Check the Chromium installation against the MCP version on your machine. The checked-in launch arguments include `--no-sandbox`. Use an isolated environment and trusted public destinations. The dashboard does not install software at startup.
+
+### Configure a provider
+
+| Provider | Credential variable | Model override | Default model |
+| --- | --- | --- | --- |
+| Groq | `GROQ_API_KEY` | `GROQ_MODEL` | `openai/gpt-oss-120b` |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` | `gpt-4o-mini` |
+
+Set the selected provider's credential outside source control. Its environment variable takes precedence over the matching `groq.api_key` or `openai.api_key` in the ignored local secrets YAML file. The UI also accepts the matching environment-style name or provider section in Streamlit secrets as a fallback.
+
+`LLM_PROVIDER` overrides `llm.provider` in YAML. Model selection checks the provider-specific environment variable, then `LLM_MODEL`, then the matching `llm.model`, then the provider's `default_model` and built-in default. When editing YAML, change provider and model together. The selected model must support structured function calling.
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run main.py
 ```
 
-### 3. Configuration
+Try “Read quotes.toscrape.com and list the first three quotes with their authors.” Live operation needs network access, a working MCP browser installation and a configured provider.
 
-Configure your API credentials in `mcp_agent.secrets.yaml`:
-```yaml
-groq:
-  api_key: "gsk_your_groq_api_key_here"
+## Execution lifecycle
 
-openai:
-  api_key: "sk-your_openai_api_key_here"
+1. The engine checks the objective and provider, opens an MCP session and discovers tools. It validates the role, advertised tool name, JSON Schema and local argument restrictions before dispatch.
+2. **Supervisor** routes an explicit URL to **Navigator**, then requests a snapshot from **Extractor**. Navigation needs a browser-reported page URL. The requested URL alone proves nothing.
+3. **Evaluator** assesses the objective using selected evidence. Each completed requirement needs an evidence ID and a matching quote. An incomplete assessment sends missing requirements back to the supervisor. Subsequent decisions include bounded observations, recent actions, evidence and remaining budget.
+4. The session closes and one terminal event carries the result. Events contain operational summaries, timings and error categories. The history excludes the terminal envelope to avoid recursive or duplicate records.
+
+| Outcome | Meaning |
+| --- | --- |
+| `SUCCESS` | Explicit complete assessment, supported findings, a summary and no missing requirements |
+| `PARTIAL` | Text was collected but evaluation or further progress failed |
+| `FAILED` | No usable text, invalid configuration or a cancelled run |
+| `BUDGET_EXCEEDED` | Iteration limit or deadline stopped the run, with any available findings retained |
+| `HUMAN_REVIEW_REQUIRED` | Sensitive or consequential request, interactive action or unapproved destination blocked |
+
+### Evidence and recovery
+
+Snapshots are untrusted data. The engine stores source, method, UTC timestamp, ID, content type and truncation metadata. It deduplicates normalized text per source, scores excerpts using objective and missing-requirement words, and favors earlier evidence on ties. Binary placeholders cannot support findings. Default limits are 50,000 characters per record, 3,500 per excerpt and 12,000 for the evidence context.
+
+`WorkflowConfig` controls these limits, eight supervisor decisions, a 180-second workflow deadline, 60-second model and 40-second tool timeouts. Recoverable failures receive at most two retries per operation with capped exponential backoff. Built-in provider retries are disabled. Repeated actions and stalled runs stop. Configuration errors, policy violations and permanent tool failures do not trigger automatic fallback actions.
+
+### Async integration
+
+Import `run_orchestrator_execution` or `stream_orchestrator_execution` from `orchestration.graph`. Pass `user_objective=` and optionally `model`, `provider_config`, `config`, `compiled_graph`, and either a borrowed `mcp_agent` or an owned asynchronous `client_factory`. The caller closes borrowed clients. Serialize the returned `ExecutionResult` using `model_dump(mode="json")`. Streaming yields dictionaries with `event_type`, including a final `terminal` event with `result`. Use `contextlib.aclosing` when consuming only part of a stream. Cancellation propagates to the caller.
+
+## Offline tests
+
+Install development dependencies once, then run locally. Tests use scripted model answers, simulated MCP sessions and headless Streamlit checks. No credentials, live browser, server or internet connection are needed during testing.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest --cov=orchestration --cov-report=term-missing
 ```
-*(Alternatively, set the `GROQ_API_KEY` or `OPENAI_API_KEY` environment variable in your terminal).*
 
-### 4. Running the Application
+## Limitations
 
-Launch the Streamlit orchestrator dashboard:
-```bash
-streamlit run main.py
-```
-
-Open your browser at `http://localhost:8501`, pick an example objective from the sidebar, and monitor the autonomous multi-agent execution live.
+- Automatic actions are limited to user-specified HTTP(S) destinations and read-only page snapshots. Sensitive URLs, including query-bearing links, may require review. Review stops the run and has no in-app approval or resume flow.
+- Quote matching checks provenance. Factual interpretation and completeness still depend on the model. Bounded excerpts can omit relevant content.
+- URL checks, redaction and untrusted-data prompts are best effort. Avoid sensitive objectives and pages. Selected page content reaches the configured provider. Redirects and browser isolation require deployment controls.
+- No persistent history or backend service is included. Offline tests do not certify live model, browser or MCP compatibility. See the [Phase 01 report](docs/phase-01-report.md).
