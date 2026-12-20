@@ -1,0 +1,148 @@
+"""Run-local lazy model sessions and one shared retry/fallback budget."""
+
+from contextlib import AsyncExitStack
+from typing import Any, Callable
+
+from .config import WorkflowConfig, model_session
+from .model_registry import ModelProfile, Role
+from .recovery import Failure, attempt, backoff
+from .router import STRATEGIES, Router
+from .telemetry import Telemetry, elapsed_ms
+
+
+def reported_tokens(response: Any) -> dict[str, int | None]:
+    metadata = getattr(response, "response_metadata", None) or {}
+    usage = getattr(response, "usage_metadata", None) or metadata.get("token_usage") or {}
+    counts = {}
+    for field, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
+                         ("total_tokens", "total_tokens")):
+        value = usage.get(field, usage.get(alias))
+        counts[field] = value if type(value) is int and value >= 0 else None
+    return counts
+
+
+class Inference:
+    def __init__(
+        self, router: Router, limits: WorkflowConfig, log: Telemetry, stack: AsyncExitStack,
+        model: Any = None, profile_factory: Callable[[ModelProfile], Any] | None = None,
+    ):
+        self.router, self.limits, self.log, self.stack = router, limits, log, stack
+        self.borrowed, self.factory = model, profile_factory
+        self.clients: dict[str, Any] = {}
+
+    @property
+    def remaining(self) -> int:
+        return self.router.registry.policy.max_model_calls - self.log.model_calls
+
+    async def client(self, profile: ModelProfile) -> Any:
+        if profile.profile_id not in self.clients:
+            if self.factory:
+                client = self.factory(profile)
+            elif self.borrowed is not None:
+                if len(self.router.registry.profiles) != 1:
+                    raise Failure("configuration", "Multiple profiles require individual model clients.")
+                client = self.borrowed
+            else:
+                settings = self.router.registry.settings_for(profile)
+                client = await self.stack.enter_async_context(model_session(settings))
+            self.clients[profile.profile_id] = client
+        return self.clients[profile.profile_id]
+
+    def alternative(self, role: Role, profile: ModelProfile, failure: Failure) -> ModelProfile | None:
+        router = self.router
+        reasoning = failure.category in {"invalid_evidence", "verification_failed", "malformed_response"}
+        next_strategy = router.strategy
+        if reasoning and router.strategy != "enhanced":
+            next_strategy = STRATEGIES[STRATEGIES.index(router.strategy) + 1]
+        router.failed[role].add(profile.profile_id)
+        alternative = router.select(
+            role, self.remaining, fallback=True, strategy=next_strategy,
+            stronger_than=profile if reasoning else None,
+        )
+        if not alternative and failure.category == "malformed_response":
+            alternative = router.select(role, self.remaining, fallback=True)
+            next_strategy = router.strategy
+        if not alternative:
+            router.failed[role].discard(profile.profile_id)
+            return None
+        if next_strategy != router.strategy:
+            previous, router.strategy = router.strategy, next_strategy
+            router.escalations += 1
+            route = router.decision(role, alternative, True, self.remaining)
+            self.log.record(
+                "strategy_escalated", role, "escalate", "running",
+                f"Retry verification with {next_strategy} policy and a stronger profile.",
+                details={**route.model_dump(), "previous_strategy": previous,
+                         "trigger": failure.category, "remaining_calls": self.remaining,
+                         "remaining_ms": max(0, self.limits.deadline * 1000 - elapsed_ms(self.log.started))},
+            )
+        return alternative
+
+    async def invoke(
+        self, role: Role, bind: Callable, messages: Callable, validate: Callable,
+    ) -> Any:
+        router = self.router
+        if self.remaining <= 0:
+            raise Failure("model_budget", "Model call limit reached.")
+        profile = router.select(role, self.remaining)
+        if not profile:
+            raise Failure("configuration", f"No compatible primary model for {role}.")
+        previous, trigger, index = None, None, 0
+        while True:
+            client = await self.client(profile)
+            route = router.decision(role, profile, bool(router.failed[role]), self.remaining)
+            details = route.model_dump()
+            if index:
+                self.log.retries += 1
+                self.log.record("retry", role, "model", "retrying", "Retrying the model decision.")
+            if previous:
+                self.log.record(
+                    "model_fallback", role, "fallback", "running", f"Switching to {profile.model}.",
+                    details={**details, "previous_profile": previous.profile_id, "trigger": trigger},
+                )
+            self.log.record("model_selected", role, "select", "running",
+                            f"{profile.provider} / {profile.model}. {route.routing_reason}", details=details)
+            try:
+                try:
+                    bound = bind(client, profile)
+                except (NotImplementedError, AttributeError):
+                    raise Failure("incompatible_model", "Model cannot bind the required capability.") from None
+                prompt = messages()
+
+                async def call():
+                    try:
+                        response = await bound.ainvoke(prompt)
+                    except NotImplementedError:
+                        raise Failure("incompatible_model", "Required model capability unavailable.") from None
+                    if isinstance(response, dict) and "raw" in response and "parsed" in response:
+                        details.update(reported_tokens(response["raw"]))
+                        if response.get("parsing_error") or response["parsed"] is None:
+                            raise Failure("malformed_response", "Invalid structured response.", True)
+                        response = response["parsed"]
+                    else:
+                        details.update(reported_tokens(response))
+                    return validate(response)
+
+                self.log.record("model_call_started", role, "invoke", "running",
+                                f"Requesting {profile.model}.", details=details)
+                return await attempt(
+                    call, kind="model", node=role, action=f"{role} decision", limits=self.limits,
+                    log=self.log, provider=profile.provider, allow_retry=False, details=details,
+                )
+            except Failure as failure:
+                trigger = failure.category
+                if not failure.recoverable and trigger not in {
+                    "invalid_evidence", "verification_failed", "incompatible_model",
+                }:
+                    raise
+                if index >= self.limits.max_retries or getattr(client, "max_retries", 0):
+                    raise
+                if self.remaining <= 0:
+                    raise Failure("model_budget", "Model call limit reached.") from None
+                alternative = self.alternative(role, profile, failure)
+                if not alternative and not failure.recoverable:
+                    raise
+                previous = profile if alternative else None
+                profile = alternative or profile
+                await backoff(self.limits, index)
+                index += 1

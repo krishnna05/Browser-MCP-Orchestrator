@@ -19,15 +19,22 @@ from .state import AgentState
 from .telemetry import Telemetry, redact
 
 
-@asynccontextmanager
-async def browser_session() -> AsyncIterator[ClientSession]:
-    """Open and close the transport and session in the same task."""
+def browser_parameters() -> StdioServerParameters:
     try:
         config = read_yaml(Path("mcp_agent.config.yaml"))
         server = config["mcp"]["servers"]["playwright"]
         params = StdioServerParameters(command=server["command"], args=server["args"])
+        if any(arg.startswith("@playwright/mcp") for arg in params.args) and "--isolated" not in params.args:
+            params.args.append("--isolated")
+        return params
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError("Check the Playwright MCP server configuration.") from None
+
+
+@asynccontextmanager
+async def browser_session(params: StdioServerParameters | None = None) -> AsyncIterator[ClientSession]:
+    """Open and close the transport and session in the same task."""
+    params = params or browser_parameters()
     with open(os.devnull, "w") as errors:
         async with stdio_client(params, errlog=errors) as streams:
             async with ClientSession(*streams) as client:
@@ -160,6 +167,7 @@ class Observation:
     source_url: str
     text: str
     binary: bool
+    has_snapshot: bool
 
 
 async def execute_mcp_tool_safely(
@@ -192,7 +200,8 @@ async def _observe(client: Any, name: str, args: dict, current_url: str | None) 
     if not url:
         raise Failure("missing_observation", "Browser did not confirm a page URL.", True)
     text = re.sub(r"(?im)^(?:- )?Page URL:.*$", "", text).strip()
-    if "### Snapshot" in text:
+    has_snapshot = "### Snapshot" in text
+    if has_snapshot:
         text = text.partition("### Snapshot")[2].strip()
         text = re.sub(r"^```(?:yaml)?\s*|\s*```$", "", text).strip()
     if re.fullmatch(r"(?i)\[(?:binary|image)[^\]]*\]", text):
@@ -201,4 +210,4 @@ async def _observe(client: Any, name: str, args: dict, current_url: str | None) 
         text = ""
     if not navigating and not text and not binary:
         raise Failure("empty_extraction", "Snapshot contained no page content.", True)
-    return Observation(name, url, redact(text), binary)
+    return Observation(name, url, redact(text), binary, has_snapshot)

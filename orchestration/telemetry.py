@@ -4,10 +4,13 @@ import re
 from collections.abc import Callable
 from time import monotonic
 
-from .state import AgentState, ExecutionResult, StepRecord, WorkflowStatus, utc_now
+from .router import Mode
+from .state import AgentState, ExecutionResult, ModelUsage, StepRecord, WorkflowStatus, utc_now
 
 
 def redact(value: str) -> str:
+    value = re.sub(r"(?i)(?:file:///|(?<!\w)[a-z]:[\\/]|(?<!\w)/(?:home|Users|tmp|var|etc)/)[^\r\n]*",
+                   "[private path]", value)
     value = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1", value)
     value = re.sub(r"(?i)\b[\w.+-]{1,64}@[\w.-]{1,255}\.\w+\b", "[redacted]", value)
     value = re.sub(r"(?i)(https?://[^\s?#]+)[?#]\S*", r"\1", value)
@@ -23,8 +26,25 @@ def elapsed_ms(start: float) -> float:
     return round((monotonic() - start) * 1000, 3)
 
 
+def usage_summary(steps: list[StepRecord]) -> ModelUsage:
+    calls = [step for step in steps if step["event_type"] == "model"]
+    totals = {}
+    for field in ("input_tokens", "output_tokens", "total_tokens"):
+        values = [step.get("details", {}).get(field) for step in calls]
+        totals[field] = sum(values) if values and None not in values else None
+    success = sum(call["status"] == "success" for call in calls)
+    return ModelUsage(
+        successful_calls=success, failed_calls=len(calls) - success,
+        duration_ms=round(sum(call["duration_ms"] for call in calls), 3),
+        fallback_attempts=sum(s["event_type"] == "model_fallback" for s in steps),
+        escalation_count=sum(s["event_type"] == "strategy_escalated" for s in steps),
+        **totals,
+    )
+
+
 class Telemetry:
-    def __init__(self, execution_id: str, send: Callable[[dict], None]):
+    def __init__(self, execution_id: str, send: Callable[[dict], None], mode: Mode = "auto"):
+        self.mode = mode
         self.execution_id = execution_id
         self.send = send
         self.started = monotonic()
@@ -34,7 +54,7 @@ class Telemetry:
     def record(
         self, kind: str, node: str, action: str, status: str, message: str,
         *, url: str | None = None, error: str | None = None, duration: float = 0,
-        result: ExecutionResult | None = None,
+        result: ExecutionResult | None = None, details: dict | None = None,
     ) -> None:
         step = StepRecord(
             execution_id=self.execution_id, event_type=kind, node_name=node,
@@ -42,6 +62,8 @@ class Telemetry:
             retry_count=self.retries, source_url=redact(url) if url else None,
             error_category=error, message=redact(message),
         )
+        if details is not None:
+            step["details"] = dict(details)
         if result is None:
             self.steps.append(step)
             self.send(dict(step))
@@ -65,7 +87,12 @@ class Telemetry:
                 for e in state["evidence"]
             ]
             sections.append("Collected sources\n" + "\n".join(sources))
+        complexity = next((s["details"] for s in self.steps if s["event_type"] == "complexity_assessed"), None)
+        routing = next((s["details"] for s in reversed(self.steps)
+                        if s["event_type"] in ("strategy_selected", "strategy_escalated")), {})
         result = ExecutionResult(
+            complexity=complexity, model_usage=usage_summary(self.steps),
+            strategy=routing.get("strategy"), execution_mode=self.mode,
             execution_id=self.execution_id, objective=state["objective"], workflow_status=status,
             final_report=redact("\n\n".join(sections)), termination_reason=reason,
             completed_requirements=state["completed_requirements"], missing_requirements=missing,

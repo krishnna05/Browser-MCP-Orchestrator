@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Browser-MCP Orchestrator</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 36 36" aria-hidden="true"><path d="M3 12 18 4l15 8-15 8zM3 18l15 8 15-8M3 24l15 8 15-8"/></svg>
+      <h1>Browser-MCP <span>Orchestrator</span></h1>
+    </div>
+    <a href="/docs" target="_blank" rel="noopener">API docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+  </div>
+</header>
+<main class="wrap">
+  <section class="intro">
+    <div><h2>Execution workspace</h2>
+      <p>Run a browser research task and follow the evidence through four agents.</p></div>
+    <div class="runtime"><span id="provider">Checking configuration…</span><code id="model"></code><span id="profile-count"></span></div>
+  </section>
+  <div class="grid">
+    <form id="workflow" class="panel">
+      <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="m12 12 9-9"/></svg><label for="objective">Objective</label></h3>
+      <div class="input">
+        <textarea id="objective" required maxlength="4096" placeholder="Enter a public URL and describe the information you need…"></textarea>
+        <small id="length">0 / 4096</small>
+      </div>
+      <div class="examples"><span>Try an example</span>
+        <button type="button" data-example="Extract the first three quotes and their authors from https://quotes.toscrape.com">Quotes</button>
+        <button type="button" data-example="List the first five repositories and their descriptions from https://github.com/trending">GitHub trending</button>
+      </div>
+      <div class="mode">
+        <label for="mode">Execution mode</label>
+        <select id="mode">
+          <option value="auto">Auto</option>
+          <option value="economy">Economy</option>
+          <option value="balanced">Balanced</option>
+          <option value="accuracy">Accuracy</option>
+        </select>
+        <button type="button" id="analyze" disabled>Analyze task</button>
+      </div>
+      <p id="notice" role="alert" hidden></p>
+      <div class="actions">
+        <button id="execute" class="primary" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8z"/></svg>Execute workflow</button>
+        <button id="stop" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button>
+      </div>
+    </form>
+    <section class="panel">
+      <div class="timeline-heading">
+        <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Live timeline</h3>
+        <span id="status" role="status">Idle</span>
+      </div>
+      <div class="timeline">
+        <div id="empty">
+          <svg viewBox="0 0 160 66" aria-hidden="true">
+            <path d="M20 33h25q8 0 13-10t12-10h20q7 0 12 10t13 10h25M45 33q8 0 13 10t12 10h20q7 0 12-10t13-10" />
+            <circle cx="20" cy="33" r="6"/><circle cx="80" cy="13" r="6"/><circle cx="80" cy="53" r="6"/><circle cx="140" cy="33" r="6"/>
+          </svg>
+          <strong>Waiting for a workflow</strong>
+          <p>Agent decisions and browser events will appear here.</p>
+        </div>
+        <ol id="events" role="log" aria-label="Live workflow events"></ol>
+      </div>
+    </section>
+  </div>
+  <section class="panel routing" id="routing" aria-live="polite" hidden>
+    <h3 id="route-title">Planned allocation</h3>
+    <div class="badges">
+      <span>Complexity <strong id="complexity"></strong></span>
+      <span>Strategy <strong id="strategy"></strong></span>
+    </div>
+    <p id="route-note"></p>
+    <div class="table-scroll">
+      <table aria-labelledby="route-title">
+        <thead><tr><th>Role</th><th>Provider</th><th>Model</th><th>Reason</th></tr></thead>
+        <tbody id="routes"></tbody>
+      </table>
+    </div>
+  </section>
+  <dl class="panel metrics">
+    <div><dt>Elapsed time</dt><dd id="elapsed">0.0 s</dd></div>
+    <div><dt>Model calls</dt><dd id="models">0</dd></div>
+    <div><dt>Tool calls</dt><dd id="tools">0</dd></div>
+    <div><dt>Evidence</dt><dd id="evidence">0</dd></div>
+  </dl>
+  <section class="panel" id="usage" hidden>
+    <h3>Model usage</h3>
+    <dl class="usage">
+      <div><dt>Input tokens</dt><dd id="tokens-in"></dd></div>
+      <div><dt>Output tokens</dt><dd id="tokens-out"></dd></div>
+      <div><dt>Fallbacks</dt><dd id="fallbacks"></dd></div>
+      <div><dt>Escalations</dt><dd id="escalations"></dd></div>
+      <div><dt>Model time</dt><dd id="model-time"></dd></div>
+    </dl>
+  </section>
+  <section class="panel report">
+    <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H5V3zM9 12h6M9 16h4M14 3v5h5"/></svg>Final report</h3>
+    <pre id="report">Run a workflow to see the findings and sources.</pre>
+    <div id="details" hidden>
+      <h4>Termination reason</h4><p id="reason"></p>
+      <h4>Missing requirements</h4><ul id="missing"></ul>
+      <h4>Sources</h4><ul id="sources"></ul>
+    </div>
+    <details><summary>Execution history</summary><ol id="history"></ol></details>
+  </section>
+</main>
+</body>
+</html>

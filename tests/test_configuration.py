@@ -17,7 +17,7 @@ async def test_environment_priority_and_model_selection(tmp_path, monkeypatch, p
         "llm: {provider: groq, model: openai/gpt-oss-120b}\nopenai: {default_model: gpt-4o-mini}"
     )
     env = {"LLM_PROVIDER": provider, variable: "dummy-env"}
-    settings = config.load_llm_config(tmp_path, environ=env, ui_secrets={variable: "dummy-ui"})
+    settings = config.load_llm_config(tmp_path, environ=env)
     assert settings.provider == provider and settings.model == model
     assert settings.api_key.get_secret_value() == "dummy-env"
     assert "dummy-env" not in repr(settings)
@@ -41,8 +41,6 @@ async def test_provider_keys_do_not_cross(monkeypatch):
             pytest.fail("Provider should have been rejected")
     settings = config.load_llm_config(environ={"LLM_PROVIDER": "openai"})
     assert settings.api_key.get_secret_value() == "dummy-local"
-    settings = config.load_llm_config(environ={}, ui_secrets={"groq": {"api_key": "dummy-ui"}})
-    assert settings.api_key.get_secret_value() == "dummy-ui"
 
 
 @pytest.mark.parametrize("content", ["llm: [", "llm: {provider: unknown}", "llm: {model: 123}", "[]"])

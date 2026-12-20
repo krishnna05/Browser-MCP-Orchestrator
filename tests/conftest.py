@@ -1,10 +1,15 @@
 import json
+from contextlib import nullcontext
+
+import httpx
 from types import SimpleNamespace as NS
 
 import pytest
 
-from orchestration.config import WorkflowConfig
+from api.application import create_app
+from orchestration.config import ProviderConfig, WorkflowConfig
 from orchestration.graph import build_orchestrator_graph, stream_orchestrator_execution
+from orchestration.model_registry import Registry, RoutingPolicy
 
 
 @pytest.fixture
@@ -122,3 +127,37 @@ def execute(graph, browser, model):
         assert result["tool_call_count"] == len(browser.calls)
         return result, final["error_category"]
     return run
+
+
+@pytest.fixture
+def provider():
+    return ProviderConfig(provider="groq", model="dummy-model", api_key="dummy-local")
+
+
+@pytest.fixture
+def app_factory(provider, model, browser):
+    def build(**options):
+        defaults = {
+            "provider_loader": lambda: provider,
+            "registry_loader": lambda p: Registry(p, RoutingPolicy()),
+            "model_factory": lambda: model,
+            "client_factory": lambda: nullcontext(browser),
+        }
+        return create_app(**{**defaults, **options})
+    return build
+
+
+@pytest.fixture
+def app(app_factory):
+    return app_factory()
+
+
+def api_client(app):
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    return httpx.AsyncClient(transport=transport, base_url="http://localhost")
+
+
+@pytest.fixture
+async def client(app):
+    async with app.router.lifespan_context(app), api_client(app) as session:
+        yield session

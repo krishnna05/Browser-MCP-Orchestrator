@@ -6,7 +6,10 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
+
+from .complexity import Assessment
+from .router import Mode, Strategy
 
 
 class WorkflowStatus(str, Enum):
@@ -65,9 +68,25 @@ class StepRecord(TypedDict):
     source_url: str | None
     error_category: str | None
     message: str
+    details: NotRequired[dict]
+
+
+class ModelUsage(BaseModel):
+    successful_calls: int = 0
+    failed_calls: int = 0
+    fallback_attempts: int = 0
+    escalation_count: int = 0
+    duration_ms: float = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 class ExecutionResult(BaseModel):
+    execution_mode: Mode = "auto"
+    complexity: Assessment | None = None
+    strategy: Strategy | None = None
+    model_usage: ModelUsage = Field(default_factory=ModelUsage)
     execution_id: str
     objective: str
     workflow_status: WorkflowStatus
@@ -106,6 +125,9 @@ class AgentState(TypedDict):
     evaluated_count: int
     actions: list[str]
     stagnant_steps: int
+    visited_targets: list[str]
+    snapshot: str
+    needs_capture: bool
 
 
 def utc_now() -> str:
@@ -118,5 +140,5 @@ def create_initial_state(objective: str) -> AgentState:
         current_url=None, observation="", next_node="supervisor", last_instruction="",
         iteration_count=0, workflow_status=None, termination_reason="", error_category=None,
         completed_requirements=[], missing_requirements=[], evidence=[], cited_ids=[], summary="",
-        evaluated_count=0, actions=[], stagnant_steps=0,
+        evaluated_count=0, actions=[], stagnant_steps=0, visited_targets=[], snapshot="", needs_capture=False,
     )

@@ -39,10 +39,15 @@ def classify(exc: Exception, kind: str, provider: str) -> Failure:
     return Failure(f"{kind}_error", f"{kind.title()} request failed.")
 
 
+async def backoff(limits: WorkflowConfig, index: int) -> None:
+    await asyncio.sleep(min(8.0, limits.backoff * 2 ** index))
+
+
 async def attempt(
     operation: Callable[[], Awaitable[T]], *, kind: Literal["tool", "model", "discovery"],
     node: str, action: str, limits: WorkflowConfig, log: Telemetry,
     provider: str = "provider", url: str | None = None, allow_retry: bool = True,
+    details: dict | None = None,
 ) -> T:
     timeout = limits.model_timeout if kind == "model" else limits.tool_timeout
     index = 0
@@ -59,17 +64,17 @@ async def attempt(
             value = await asyncio.wait_for(operation(), timeout)
         except asyncio.CancelledError:
             log.record(kind, node, action, "cancelled", "Request interrupted.",
-                       url=url, duration=elapsed_ms(started), error="cancelled")
+                       url=url, duration=elapsed_ms(started), error="cancelled", details=details)
             raise
         except Exception as exc:
             failure = classify(exc, kind, provider)
             log.record(kind, node, action, "failure", str(failure), url=url,
-                       duration=elapsed_ms(started), error=failure.category)
+                       duration=elapsed_ms(started), error=failure.category, details=details)
             if not (allow_retry and failure.recoverable and index < limits.max_retries):
                 raise failure from None
-            await asyncio.sleep(min(8.0, limits.backoff * 2 ** index))
+            await backoff(limits, index)
             index += 1
         else:
             log.record(kind, node, action, "success", f"{action} returned.",
-                       url=getattr(value, "source_url", None) or url, duration=elapsed_ms(started))
+                       url=getattr(value, "source_url", None) or url, duration=elapsed_ms(started), details=details)
             return value

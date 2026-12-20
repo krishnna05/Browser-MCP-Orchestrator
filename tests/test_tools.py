@@ -11,6 +11,15 @@ from orchestration.recovery import Failure
 from orchestration.tools import partition_mcp_tools, validate_tool
 
 
+def test_default_playwright_args_isolate_browser_state(monkeypatch):
+    server = {"command": "npx", "args": ["@playwright/mcp@latest", "--headless"]}
+    monkeypatch.setattr(tools, "read_yaml", lambda _: {"mcp": {"servers": {"playwright": server}}})
+    first = tools.browser_parameters()
+    second = tools.browser_parameters()
+    assert first.args == second.args == [*server["args"], "--isolated"]
+    assert "--isolated" not in server["args"]
+
+
 def test_discovery_is_exact_and_schema_checked(browser):
     tools = partition_mcp_tools(browser.tools + [tool("something_navigate"), tool("browser_snapshot_delete")])
     assert [len(schemas) for schemas in tools.values()] == [1, 1]

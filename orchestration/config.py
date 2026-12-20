@@ -48,14 +48,14 @@ def read_yaml(path: Path) -> dict:
 
 def load_llm_config(
     directory: Path = Path("."), *, environ: Mapping[str, str] | None = None,
-    ui_secrets: Mapping[str, Any] | None = None,
+    provider_override: str | None = None,
 ) -> ProviderConfig:
     env = os.environ if environ is None else environ
     config = read_yaml(directory / "mcp_agent.config.yaml")
     try:
         llm = config.get("llm", {})
         original = llm.get("provider", "groq").lower()
-        provider = env.get("LLM_PROVIDER", original).strip().lower()
+        provider = (provider_override or env.get("LLM_PROVIDER", original)).strip().lower()
         defaults = {"groq": "openai/gpt-oss-120b", "openai": "gpt-4o-mini"}
         if provider not in defaults:
             raise ConfigurationError("Choose groq or openai as the LLM provider.")
@@ -70,8 +70,6 @@ def load_llm_config(
         if not key:
             local = read_yaml(directory / "mcp_agent.secrets.yaml")
             key = local.get(provider, {}).get("api_key", "").strip()
-        if not key and ui_secrets:
-            key = (ui_secrets.get(key_name) or ui_secrets.get(provider, {}).get("api_key", "")).strip()
         return ProviderConfig(provider=provider, model=model.strip(), api_key=key or None)
     except (AttributeError, TypeError, ValidationError):
         raise ConfigurationError("Invalid provider settings. Check provider, model and key fields.") from None

@@ -1,35 +1,22 @@
+import subprocess
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
-
-from orchestration import config, graph
 
 
-@pytest.mark.parametrize("status,banner", [
-    ("SUCCESS", "success"),
-    ("PARTIAL", "warning"),
-    ("BUDGET_EXCEEDED", "warning"),
-    ("FAILED", "error"),
-    ("HUMAN_REVIEW_REQUIRED", "warning"),
-])
-def test_terminal_status_visible_and_retained(monkeypatch, status, banner):
-    async def stream(**kwargs):
-        yield {"event_type": "start", "node_name": "system", "message": "Starting"}
-        yield {
-            "event_type": "terminal", "status": status, "message": "Reason",
-            "result": {"workflow_status": status, "final_report": "Findings", "execution_steps": []},
-        }
+@pytest.mark.anyio
+async def test_static_assets_and_local_interface(client):
+    index = await client.get("/")
+    assert index.status_code == 200 and "Browser-MCP" in index.text
+    assert "Orchestrator" in index.text and 'href="/docs"' in index.text
+    assert "default-src 'self'" in index.text and "https://cdn" not in index.text
+    for path in ("/static/app.js", "/static/styles.css"):
+        asset = await client.get(path)
+        assert path in index.text and asset.status_code == 200
+    assert (await client.get("/favicon.ico")).status_code == 204
+    assert (await client.get("/static/main.py")).status_code == 404
 
-    settings = config.ProviderConfig(provider="groq", model="test")
-    monkeypatch.setattr(config, "load_llm_config", lambda **kwargs: settings)
-    monkeypatch.setattr(graph, "stream_orchestrator_execution", stream)
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"), default_timeout=10).run()
-    app.text_area[0].set_value("Read example.org").run()
-    app.button[0].click().run()
-    assert not app.exception
-    assert app.status[0].state == ("complete" if status == "SUCCESS" else "error")
-    assert app.status[0].label.startswith(status)
-    app.run()
-    assert getattr(app, banner)[0].value == status
-    assert app.text[0].value == "Findings"
+
+def test_browser_client_with_simulated_fetch_and_dom():
+    script = Path(__file__).with_name("interface.cjs")
+    subprocess.run(["node", str(script)], check=True, timeout=15)
