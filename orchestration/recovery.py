@@ -53,12 +53,12 @@ async def attempt(
     index = 0
     while True:
         if index:
-            log.retries += 1
+            log.count("retries")
             log.record("retry", node, action, "retrying", f"Retrying {action}.", url=url)
         if kind == "model":
-            log.model_calls += 1
+            log.count("model_calls")
         elif kind == "tool":
-            log.tool_calls += 1
+            log.count("tool_calls")
         started = monotonic()
         try:
             value = await asyncio.wait_for(operation(), timeout)

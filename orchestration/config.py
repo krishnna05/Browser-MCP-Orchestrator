@@ -11,7 +11,17 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 
-class WorkflowConfig(BaseModel):
+class BrowserLimits(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    parallel_enabled: bool = True
+    economy_parallel: bool = False
+    max_workers_per_run: int = Field(3, ge=1, le=8)
+    max_global_browser_sessions: int = Field(4, ge=1, le=32)
+    max_tasks_per_run: int = Field(8, ge=1, le=32)
+    worker_timeout_seconds: float = Field(60, gt=0, le=3600)
+
+
+class WorkflowConfig(BrowserLimits):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
     max_iterations: int = Field(default=8, ge=1, le=100)
     deadline: float = Field(default=180, gt=0)

@@ -5,21 +5,21 @@ import re
 import shutil
 import sys
 from collections.abc import AsyncIterator, Callable
-from functools import partial
 from importlib.util import find_spec
 from typing import Any, get_args
 
 from fastapi import Request
 
-from orchestration.config import ConfigurationError, ProviderConfig, WorkflowConfig, load_llm_config
+from orchestration.config import BrowserLimits, ConfigurationError, ProviderConfig, WorkflowConfig, load_llm_config
 from orchestration.graph import build_orchestrator_graph
 from orchestration.model_registry import Registry, load_registry
-from orchestration.router import Mode, Preview, Router
+from orchestration.planner import plan_execution
+from orchestration.router import Mode, Router
 from orchestration.state import WorkflowStatus
 from orchestration.telemetry import redact
-from orchestration.tools import browser_parameters, browser_session, requires_review
+from orchestration.tools import BrowserPool, PlaywrightFactory, browser_parameters, requires_review
 
-from .schemas import ErrorDetail, PublicConfig, Readiness, RunRequest, Settings
+from .schemas import ErrorDetail, PublicConfig, Readiness, RoutingPreview, RunRequest, Settings
 
 
 class ApiError(Exception):
@@ -33,8 +33,12 @@ class Runtime:
         self, settings: Settings, provider_loader: Callable[[], ProviderConfig] = load_llm_config,
         model_factory: Callable[[], Any] | None = None, client_factory: Callable | None = None,
         registry_loader: Callable = load_registry, profile_factory: Callable | None = None,
+        isolated_sessions: bool = False,
     ):
         self.settings = settings
+        self.isolated_sessions = isolated_sessions
+        self.pool = BrowserPool(settings.max_global_browser_sessions)
+        self.browser_limits = BrowserLimits.model_validate(settings.model_dump(include=set(BrowserLimits.model_fields)))
         self.registry_loader = registry_loader
         self.profile_factory = profile_factory
         self.provider_loader = provider_loader
@@ -74,7 +78,7 @@ class Runtime:
         if factory is None:
             try:
                 params = browser_parameters()
-                factory = partial(browser_session, params)
+                factory = PlaywrightFactory(params)
                 if not shutil.which(params.command):
                     unavailable.append("mcp_command")
             except ConfigurationError:
@@ -98,6 +102,7 @@ class Runtime:
                 or (provider and provider.api_key and model == provider.api_key.get_secret_value())):
             model = None
         return PublicConfig(
+            browser_limits=self.browser_limits,
             provider=provider.provider if provider else None, model=model,
             max_iterations=self.settings.max_iterations,
             max_objective_length=self.settings.max_objective_length,
@@ -116,20 +121,31 @@ class Runtime:
         if (len(payload.objective) > limits.max_objective_length or
                 iterations > limits.max_iterations or timeout > limits.workflow_timeout):
             raise ApiError(422, "VALIDATION_ERROR", "Request exceeds the configured execution limits.")
-        return WorkflowConfig(max_iterations=iterations, deadline=timeout)
+        return WorkflowConfig(max_iterations=iterations, deadline=timeout, **self.browser_limits.model_dump())
 
-    def preview(self, payload: RunRequest) -> Preview:
-        self.limits(payload)
-        report, _, _, registry = self.check()
+    def isolated(self, factory: Callable | None) -> bool:
+        if isinstance(factory, PlaywrightFactory):
+            return factory.isolated
+        return self.isolated_sessions
+
+    def preview(self, payload: RunRequest) -> RoutingPreview:
+        limits = self.limits(payload)
+        report, _, factory, registry = self.check()
         if not registry:
             raise ApiError(503, "CONFIGURATION_ERROR", "Routing configuration unavailable.")
         objective = payload.objective.strip()
         safe = redact(objective)
-        preview = Router(registry, safe, payload.execution_mode).preview()
+        router = Router(registry, safe, payload.execution_mode)
+        preview = RoutingPreview(**router.preview().model_dump())
         if requires_review(objective) or safe != objective:
             preview.planned_routes.clear()
             preview.requires_browser = False
             preview.warnings = ["This objective requires human review before execution."]
+        else:
+            preview.execution_plan = plan_execution(
+                safe, router, limits, payload.parallelism, isolated=self.isolated(factory),
+            )
+            preview.warnings.extend(preview.execution_plan.warnings)
         if report.unavailable:
             preview.warnings.append("Local execution prerequisites are missing. Check /ready.")
         return preview
@@ -146,7 +162,8 @@ class Runtime:
             "config": limits, "registry": registry, "execution_mode": payload.execution_mode,
             "profile_factory": self.profile_factory,
             "compiled_graph": self.graph, "provider_config": provider,
-            "client_factory": factory,
+            "client_factory": factory, "browser_pool": self.pool,
+            "isolated_sessions": self.isolated(factory), "parallelism": payload.parallelism,
             "model": self.model_factory() if self.model_factory and not self.profile_factory else None,
         }
 

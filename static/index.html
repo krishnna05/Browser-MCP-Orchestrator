@@ -43,6 +43,14 @@
           <option value="balanced">Balanced</option>
           <option value="accuracy">Accuracy</option>
         </select>
+      </div>
+      <div class="mode">
+        <label for="parallelism">Collection</label>
+        <select id="parallelism">
+          <option value="auto">Auto</option>
+          <option value="sequential">Sequential</option>
+          <option value="parallel">Parallel</option>
+        </select>
         <button type="button" id="analyze" disabled>Analyze task</button>
       </div>
       <p id="notice" role="alert" hidden></p>
@@ -69,6 +77,19 @@
       </div>
     </section>
   </div>
+  <section class="panel routing" id="collection" hidden>
+    <div class="timeline-heading">
+      <h3 id="collection-title">Source collection</h3>
+      <strong id="execution-type"></strong>
+    </div>
+    <p id="plan-reason"></p>
+    <div class="badges">
+      <span>Planned workers <strong id="planned-workers"></strong></span>
+      <span id="progress" role="status"></span>
+      <span id="merge"></span>
+    </div>
+    <div id="workers"></div>
+  </section>
   <section class="panel routing" id="routing" aria-live="polite" hidden>
     <h3 id="route-title">Planned allocation</h3>
     <div class="badges">

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from time import monotonic
 
 from .router import Mode
-from .state import AgentState, ExecutionResult, ModelUsage, StepRecord, WorkflowStatus, utc_now
+from .state import AgentState, ExecutionResult, ModelUsage, StepRecord, WorkerResult, WorkflowStatus, utc_now
 
 
 def redact(value: str) -> str:
@@ -50,6 +50,20 @@ class Telemetry:
         self.started = monotonic()
         self.steps: list[StepRecord] = []
         self.model_calls = self.tool_calls = self.retries = 0
+        self.root = self
+        self.worker: WorkerResult | None = None
+        self.collection: dict = {}
+
+    def for_worker(self, worker: WorkerResult) -> "Telemetry":
+        child = Telemetry(self.execution_id, self.send, self.mode)
+        child.root, child.worker = self, worker
+        return child
+
+    def count(self, field: str) -> None:
+        # No suspension between a budget check and its increment on the owning loop.
+        setattr(self, field, getattr(self, field) + 1)
+        if self.root is not self:
+            setattr(self.root, field, getattr(self.root, field) + 1)
 
     def record(
         self, kind: str, node: str, action: str, status: str, message: str,
@@ -59,9 +73,15 @@ class Telemetry:
         step = StepRecord(
             execution_id=self.execution_id, event_type=kind, node_name=node,
             action=action, status=status, timestamp=utc_now(), duration_ms=duration,
-            retry_count=self.retries, source_url=redact(url) if url else None,
+            retry_count=self.root.retries, source_url=redact(url) if url else None,
             error_category=error, message=redact(message),
         )
+        if self.worker:
+            if kind == "retry":
+                step["event_type"] = "worker_retry"
+            step.update(worker_id=self.worker.worker_id, task_id=self.worker.task_id)
+            step["source_url"] = step["source_url"] or self.worker.target_url
+            self.root.steps.append(step)
         if details is not None:
             step["details"] = dict(details)
         if result is None:
@@ -90,8 +110,11 @@ class Telemetry:
         complexity = next((s["details"] for s in self.steps if s["event_type"] == "complexity_assessed"), None)
         routing = next((s["details"] for s in reversed(self.steps)
                         if s["event_type"] in ("strategy_selected", "strategy_escalated")), {})
+        if self.collection.get("planned_task_count") == 1:
+            complete = status == WorkflowStatus.SUCCESS
+            self.collection.update(completed_task_count=int(complete), failed_task_count=int(not complete))
         result = ExecutionResult(
-            complexity=complexity, model_usage=usage_summary(self.steps),
+            **self.collection, complexity=complexity, model_usage=usage_summary(self.steps),
             strategy=routing.get("strategy"), execution_mode=self.mode,
             execution_id=self.execution_id, objective=state["objective"], workflow_status=status,
             final_report=redact("\n\n".join(sections)), termination_reason=reason,

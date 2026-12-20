@@ -1,14 +1,16 @@
 """Playwright MCP discovery, runtime permissions and observation parsing."""
 
+import asyncio
 import json
 import os
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import unquote, urlsplit
 
+import asyncio
 import jsonschema
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -29,6 +31,58 @@ def browser_parameters() -> StdioServerParameters:
         return params
     except (KeyError, TypeError, ValueError):
         raise ConfigurationError("Check the Playwright MCP server configuration.") from None
+
+
+def isolated_launch(params: StdioServerParameters) -> bool:
+    """Only trust a known stdio launcher without profile or remote browser overrides."""
+    args = list(params.args)
+    if args and args[0] in ("-y", "--yes"):
+        args.pop(0)
+    if (Path(params.command).name.lower() not in {"npx", "npx.cmd"} or not args
+            or not re.fullmatch(r"@playwright/mcp(?:@(?:latest|[\d.]+))?", args.pop(0))):
+        return False
+    if "--browser" in args:
+        index = args.index("--browser")
+        if args[index + 1:index + 2] != ["chromium"]:
+            return False
+        del args[index:index + 2]
+    return "--isolated" in args and set(args) <= {"--headless", "--no-sandbox", "--isolated"}
+
+
+@dataclass(frozen=True)
+class PlaywrightFactory:
+    params: StdioServerParameters
+
+    @property
+    def isolated(self) -> bool:
+        return isolated_launch(self.params)
+
+    def __call__(self):
+        return browser_session(self.params)
+
+
+class BrowserPool:
+    """Application-owned permits include startup, session close and transport teardown."""
+
+    def __init__(self, capacity: int):
+        self.slots = asyncio.BoundedSemaphore(capacity)
+        self.clients: set[int] = set()
+        self.single = asyncio.Lock()
+
+    @asynccontextmanager
+    async def session(self, factory, assigned: dict[int, Any] | None = None):
+        guard = self.single if isinstance(factory, PlaywrightFactory) and not factory.isolated else nullcontext()
+        async with guard, factory() as client:
+            key = id(client)
+            if key in self.clients or (assigned is not None and key in assigned):
+                raise Failure("isolation", "Browser session was already assigned.")
+            if assigned is not None:
+                assigned[key] = client
+            self.clients.add(key)
+            try:
+                yield client
+            finally:
+                self.clients.remove(key)
 
 
 @asynccontextmanager

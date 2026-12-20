@@ -24,9 +24,10 @@ def create_app(
     provider_loader: Callable[[], ProviderConfig] = load_llm_config,
     model_factory: Callable | None = None, client_factory: Callable | None = None,
     registry_loader: Callable = load_registry, profile_factory: Callable | None = None,
+    isolated_sessions: bool = False,
 ) -> FastAPI:
     runtime = Runtime(settings or Settings.from_env(), provider_loader, model_factory, client_factory,
-                      registry_loader, profile_factory)
+                      registry_loader, profile_factory, isolated_sessions)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

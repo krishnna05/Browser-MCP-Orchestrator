@@ -56,7 +56,34 @@ class Evidence(TypedDict):
     metadata: dict[str, str | int | bool]
 
 
+ExecutionType = Literal["SEQUENTIAL", "PARALLEL"]
+Parallelism = Literal["auto", "sequential", "parallel"]
+
+
+class WorkerResult(BaseModel):
+    worker_id: str
+    task_id: str
+    execution_id: str
+    target_url: str
+    confirmed_url: str | None = None
+    status: Literal["QUEUED", "RUNNING", "COMPLETED", "PARTIAL", "FAILED",
+                    "TIMED_OUT", "CANCELLED", "SKIPPED"] = "QUEUED"
+    evidence: list[Evidence] = Field(default_factory=list)
+    completed_requirements: list[str] = Field(default_factory=list)
+    missing_requirements: list[str] = Field(default_factory=list)
+    model_call_count: int = 0
+    tool_call_count: int = 0
+    retry_count: int = 0
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration_ms: float = 0
+    error_category: str | None = None
+    failure_reason: str | None = None
+
+
 class StepRecord(TypedDict):
+    worker_id: NotRequired[str]
+    task_id: NotRequired[str]
     execution_id: str
     event_type: str
     node_name: str
@@ -83,6 +110,15 @@ class ModelUsage(BaseModel):
 
 
 class ExecutionResult(BaseModel):
+    execution_type: ExecutionType = "SEQUENTIAL"
+    parallelism_reason: str = ""
+    planned_task_count: int = 0
+    completed_task_count: int = 0
+    failed_task_count: int = 0
+    skipped_task_count: int = 0
+    peak_active_workers: int = 0
+    worker_results: list[WorkerResult] = Field(default_factory=list)
+    collection_duration_ms: float | None = None
     execution_mode: Mode = "auto"
     complexity: Assessment | None = None
     strategy: Strategy | None = None
@@ -106,6 +142,8 @@ class ExecutionResult(BaseModel):
 
 
 class AgentState(TypedDict):
+    collection: NotRequired[list[dict]]
+    warnings: NotRequired[list[str]]
     execution_id: str
     objective: str
     started_at: str

@@ -30,9 +30,14 @@ class Inference:
         self.borrowed, self.factory = model, profile_factory
         self.clients: dict[str, Any] = {}
 
+    def for_worker(self, log: Telemetry) -> "Inference":
+        router = self.router.fork()
+        return Inference(router, self.limits, log, self.stack, self.borrowed, self.factory)
+
     @property
     def remaining(self) -> int:
-        return self.router.registry.policy.max_model_calls - self.log.model_calls
+        reserve = 1 if self.log.worker else 0
+        return self.router.registry.policy.max_model_calls - self.log.root.model_calls - reserve
 
     async def client(self, profile: ModelProfile) -> Any:
         if profile.profile_id not in self.clients:
@@ -52,7 +57,7 @@ class Inference:
         router = self.router
         reasoning = failure.category in {"invalid_evidence", "verification_failed", "malformed_response"}
         next_strategy = router.strategy
-        if reasoning and router.strategy != "enhanced":
+        if reasoning and not self.log.worker and router.strategy != "enhanced":
             next_strategy = STRATEGIES[STRATEGIES.index(router.strategy) + 1]
         router.failed[role].add(profile.profile_id)
         alternative = router.select(
@@ -74,7 +79,7 @@ class Inference:
                 f"Retry verification with {next_strategy} policy and a stronger profile.",
                 details={**route.model_dump(), "previous_strategy": previous,
                          "trigger": failure.category, "remaining_calls": self.remaining,
-                         "remaining_ms": max(0, self.limits.deadline * 1000 - elapsed_ms(self.log.started))},
+                         "remaining_ms": max(0, self.limits.deadline * 1000 - elapsed_ms(self.log.root.started))},
             )
         return alternative
 
@@ -90,10 +95,12 @@ class Inference:
         previous, trigger, index = None, None, 0
         while True:
             client = await self.client(profile)
+            if self.remaining <= 0:
+                raise Failure("model_budget", "Model call limit reached.")
             route = router.decision(role, profile, bool(router.failed[role]), self.remaining)
             details = route.model_dump()
             if index:
-                self.log.retries += 1
+                self.log.count("retries")
                 self.log.record("retry", role, "model", "retrying", "Retrying the model decision.")
             if previous:
                 self.log.record(

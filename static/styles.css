@@ -65,6 +65,15 @@ button:disabled { opacity: .52; cursor: not-allowed }
 .badges span { background: var(--bg); padding: 6px 12px; border-radius: 6px; color: var(--soft); font-size: .9rem }
 .badges strong { color: var(--accent); margin-left: 5px; text-transform: capitalize }
 #route-note { font-size: .9rem }
+#execution-type { font-size: .85rem; color: var(--accent) }
+#plan-reason { margin-top: 10px }
+#workers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)) }
+#workers article { padding: 14px; margin-top: 12px; border: 1px solid var(--line); border-radius: 9px; overflow-wrap: anywhere }
+#workers p { margin: 5px 0; font-size: .9rem }
+#workers small { display: block; font-variant-numeric: tabular-nums }
+#workers [data-state="COMPLETED"] strong { color: var(--accent) }
+#workers [data-state="RUNNING"] strong { color: #9cc8ff }
+#workers [data-state="incomplete"] strong { color: #ffb38d }
 .table-scroll { overflow-x: auto }
 table { margin-top: 14px; border-collapse: collapse; width: 100%; font-size: .92rem }
 th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; min-width: 105px }

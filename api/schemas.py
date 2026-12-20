@@ -5,11 +5,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from orchestration.router import Mode
-from orchestration.state import WorkflowStatus
+from orchestration.config import BrowserLimits
+from orchestration.planner import ExecutionPlan
+from orchestration.router import Mode, Preview
+from orchestration.state import Parallelism, WorkflowStatus
 
 
-class Settings(BaseModel):
+class Settings(BrowserLimits):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
     host: str = "127.0.0.1"
     port: int = Field(8000, ge=1, le=65535)
@@ -29,6 +31,7 @@ class Settings(BaseModel):
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     objective: str = Field(min_length=1, max_length=4096, examples=["Extract the title from example.org"])
+    parallelism: Parallelism = Field("auto", examples=["auto", "sequential", "parallel"])
     execution_mode: Mode = Field("auto", examples=["auto", "accuracy"])
     max_iterations: int | None = Field(None, ge=1, le=100)
     timeout_seconds: float | None = Field(None, ge=1, le=3600)
@@ -39,6 +42,10 @@ class RunRequest(BaseModel):
         if not value.strip():
             raise ValueError("An objective is required.")
         return value
+
+
+class RoutingPreview(Preview):
+    execution_plan: ExecutionPlan | None = None
 
 
 class Health(BaseModel):
@@ -56,6 +63,7 @@ class Readiness(BaseModel):
 
 
 class PublicConfig(BaseModel):
+    browser_limits: BrowserLimits
     provider: str | None
     model: str | None
     max_iterations: int

@@ -30,6 +30,12 @@ global.document = {
 };
 
 const unsafe = '<img src=x onerror=alert(1)> café 茶';
+const plan = {
+  task_count: 2, planned_concurrency: 2, execution_type: "PARALLEL", warnings: [],
+  decomposition_reason: unsafe, ordered_tasks: [1, 2].map(id => ({
+    task_id: "source-" + id, target_url: "https://site" + id + ".org", assigned_objective: unsafe,
+  })),
+};
 let calls = 0;
 let outcome = "";
 global.fetch = async (url, options) => {
@@ -37,7 +43,7 @@ global.fetch = async (url, options) => {
     return Response.json({ready: true, provider: "groq", model: "test", max_objective_length: 4096});
   }
   if (url === "/api/v1/routing/preview") {
-    const data = {complexity: {complexity_level: "simple", complexity_score: 0, concise_reason: unsafe},
+    const data = {execution_plan: plan, complexity: {complexity_level: "simple", complexity_score: 0, concise_reason: unsafe},
       strategy: "lightweight", planned_routes: [{role: "evaluator", model: unsafe}], warnings: []};
     await new Promise(resolve => setImmediate(resolve));
     return Response.json(data);
@@ -62,7 +68,18 @@ global.fetch = async (url, options) => {
   const selected = {...start, event_type: "strategy_selected", details: {strategy: "enhanced"}};
   const actual = {...start, event_type: "model_call_started",
     details: {role: "evaluator", provider: "groq", model: unsafe, routing_reason: unsafe}};
-  const frames = outcome === "TRUNCATED" ? [start] : [start, assessed, selected, actual, terminal];
+  const progress = [];
+  if (outcome === "PARTIAL") {
+    assert.equal(JSON.parse(options.body).parallelism, "parallel");
+    progress.push({...start, event_type: "execution_plan_created", details: plan});
+    const worker = (id, kind, status) => ({...start, task_id: "source-" + id, worker_id: "worker-" + id,
+      event_type: "worker_" + kind, status, duration_ms: 20});
+    progress.push(worker(1, "started", "RUNNING"), worker(2, "started", "RUNNING"),
+      {...worker(1, "evidence_collected", "RUNNING"), details: {evidence_count: 1}},
+      worker(1, "completed", "COMPLETED"), worker(2, "failed", "FAILED"),
+      {...start, event_type: "evidence_merge_completed", message: "Merged one record."});
+  }
+  const frames = outcome === "TRUNCATED" ? [start] : [start, assessed, selected, ...progress, actual, terminal];
   const content = frames.map(e => "event: " + e.event_type + "\r\ndata: " + JSON.stringify(e) + "\r\n\r\n").join("");
   return new Response(new ReadableStream({start(controller) {
     for (const byte of new TextEncoder().encode(content)) controller.enqueue(Uint8Array.of(byte));
@@ -80,6 +97,12 @@ async function check() {
   await elements.analyze.handlers.click();
   assert.equal(elements.routes.children[0].children[2].textContent, unsafe);
   assert.equal(elements.routing.hidden, false);
+  assert.equal(elements.workers.children.length, 2);
+  assert.equal(elements.workers.children[0].children[1].textContent, unsafe);
+  elements.parallelism.value = "parallel";
+  elements.parallelism.handlers.change();
+  assert.equal(elements.collection.hidden, true);
+  assert.equal(elements.workers.children.length, 0);
   elements.objective.value = "Read another site";
   elements.objective.handlers.input();
   assert.equal(elements.routing.hidden, true);
@@ -98,8 +121,19 @@ async function check() {
     assert.equal(elements.reason.textContent, unsafe);
     assert.equal(elements.sources.children[0].children.length, 0);
     assert.equal(elements.sources.children[1].children[0].href, "https://example.org");
-    assert.equal(elements.history.children.length, 4);
-    assert.equal(elements.events.children.length, 5);
+    if (outcome === "PARTIAL") {
+      assert.equal(elements.workers.children.length, 2);
+      assert.equal(elements["execution-type"].textContent, "PARALLEL");
+      assert.match(elements.workers.children[0].children[0].textContent, /worker-1 · site1.org · COMPLETED/);
+      assert.match(elements.workers.children[0].children[2].textContent, /1 evidence/);
+      assert.match(elements.workers.children[1].children[0].textContent, /FAILED/);
+      assert.match(elements.progress.textContent, /1 incomplete · peak 2/);
+      assert.equal(elements.merge.textContent, "Merged one record.");
+    } else {
+      assert.equal(elements.workers.children.length, 0);
+      assert.equal(elements.history.children.length, 4);
+      assert.equal(elements.events.children.length, 5);
+    }
     assert.equal(elements["route-title"].textContent, "Actual model calls");
     assert.equal(elements.routes.children.length, 1);
     assert.equal(elements.routes.children[0].children[2].textContent, unsafe);

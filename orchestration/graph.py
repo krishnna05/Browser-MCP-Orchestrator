@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import AsyncExitStack, aclosing
+from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any, AsyncContextManager, AsyncIterator, Callable
@@ -17,15 +17,18 @@ from .config import ConfigurationError, ProviderConfig, WorkflowConfig, load_llm
 from .evidence import collect, select_evidence
 from .inference import Inference
 from .model_registry import ModelProfile, Registry, RoutingPolicy, load_registry
+from .parallel import collect_sources
+from .planner import equivalent_key, plan_execution
 from .recovery import Failure, attempt
 from .router import Mode, Router
 from .state import (
-    AgentState, EvaluatorDecision, ExecutionResult, Node, SupervisorDecision,
+    AgentState, EvaluatorDecision, ExecutionResult, Node, Parallelism, SupervisorDecision,
     WorkflowStatus, create_initial_state,
 )
 from .telemetry import Telemetry, redact
 from .tools import (
-    browser_session, execute_mcp_tool_safely, extract_target_url,
+    BrowserPool, PlaywrightFactory, browser_parameters, browser_session,
+    execute_mcp_tool_safely, extract_target_url,
     discover_tools, requires_review, target_urls, Observation,
 )
 
@@ -69,6 +72,8 @@ def context(state: AgentState, runtime: Runtime) -> tuple[str, dict[str, str]]:
         "recent_actions": recent,
         "untrusted_observation": state["observation"] or "No browser observation available",
     }
+    if "collection" in state:
+        info.update(required_sources=state["collection"], warnings=state["warnings"])
     return json.dumps(info, ensure_ascii=False) + "\nUntrusted evidence (JSON lines)\n" + evidence, ids
 
 
@@ -119,6 +124,8 @@ async def ask(state: AgentState, runtime: Runtime, node: str, prompt: str, schem
 def verify_findings(
     decision: EvaluatorDecision, state: AgentState, visible: dict[str, str], router: Router,
 ) -> None:
+    if decision.is_complete and any(w["status"] != "COMPLETED" for w in state.get("collection", [])):
+        raise Failure("missing_evidence", "Some requested sources could not be collected.")
     for finding in decision.findings:
         snippet = visible.get(finding.evidence_id, "")
         if " ".join(finding.quote.split()) not in " ".join(snippet.split()):
@@ -127,10 +134,18 @@ def verify_findings(
         return
     if decision.missing_requirements or not decision.findings or not decision.summary_markdown.strip():
         raise Failure("inconsistent_evaluation", "Completion conflicts with the reported requirements.")
+    if "collection" in state:
+        required_ids = {e["evidence_id"] for e in state["evidence"] if e["content_type"] == "text"}
+        confirmed = {equivalent_key(w["confirmed_url"]) for w in state["collection"] if w["confirmed_url"]}
+        if len(confirmed) < len(state["collection"]) or not required_ids.issubset(visible):
+            raise Failure("missing_evidence", "Distinct source evidence is missing from the assessment.")
+        if not required_ids.issubset(f.evidence_id for f in decision.findings):
+            raise Failure("verification_failed", "Every collected source needs a matching citation.")
     if router.strategy != "enhanced":
         return
     sources = {e["evidence_id"]: e["source_url"] for e in state["evidence"] if e["evidence_id"] in visible}
-    required = max(router.complexity.estimated_source_count, len(set(target_urls(state["objective"]))))
+    required = max(router.complexity.estimated_source_count,
+                   len(state.get("collection", [])) or len(set(target_urls(state["objective"]))))
     if len(set(sources.values())) < required:
         raise Failure("missing_evidence", "Requested sources are missing from the available text evidence.")
     cited = {sources[f.evidence_id] for f in decision.findings}
@@ -263,6 +278,8 @@ async def evaluator_node(state: AgentState, runtime: Runtime) -> AgentState:
     completed = list(dict.fromkeys(redact(item.requirement) for item in decision.findings))
     if completed:
         state["completed_requirements"] = completed
+    if "collection" in state:
+        missing = list(dict.fromkeys(state["missing_requirements"] + missing))
     state["missing_requirements"] = missing
     if decision.findings and decision.summary_markdown.strip():
         state["cited_ids"] = list(dict.fromkeys(item.evidence_id for item in decision.findings))
@@ -271,6 +288,8 @@ async def evaluator_node(state: AgentState, runtime: Runtime) -> AgentState:
         return stop(state, "Evaluator confirmed the objective with cited evidence.",
                     status=WorkflowStatus.SUCCESS)
     state["missing_requirements"] = missing or [state["objective"]]
+    if "collection" in state:
+        return stop(state, "Combined assessment found unmet requirements.", "incomplete")
     state["next_node"] = "supervisor"
     runtime.log.record("decision", "evaluator", "incomplete", "running", "Requirements remain unmet.")
     return state
@@ -301,13 +320,15 @@ def build_orchestrator_graph() -> Any:
     ):
         workflow.add_node(name, wrap(name, node))
         workflow.add_conditional_edges(name, route)
-    workflow.add_edge(START, "supervisor")
+    workflow.add_conditional_edges(START, lambda state: "evaluator" if "collection" in state else "supervisor")
     return workflow.compile()
 
 
 async def run_orchestrator_execution(
     user_objective: str, *, compiled_graph: Any = None, mcp_agent: Any = None,
     client_factory: Callable[[], AsyncContextManager[Any]] = browser_session,
+    parallelism: Parallelism = "auto", isolated_sessions: bool = False,
+    browser_pool: BrowserPool | None = None,
     model: Any = None, provider_config: ProviderConfig | None = None,
     registry: Registry | None = None, execution_mode: Mode = "auto",
     profile_factory: Callable[[ModelProfile], Any] | None = None,
@@ -349,24 +370,59 @@ async def run_orchestrator_execution(
                 raise ConfigurationError("No compatible evaluator model is configured.")
             inference = Inference(router, limits, log, stack, model, profile_factory)
             graph = compiled_graph or build_orchestrator_graph()
-            client = mcp_agent
-            if client is None:
-                client = await stack.enter_async_context(client_factory())
-            try:
+            pool = browser_pool or BrowserPool(limits.max_global_browser_sessions)
+            factory = client_factory
+            isolated = isolated_sessions
+            if mcp_agent is not None:
+                isolated = False
+                factory = lambda: nullcontext(mcp_agent)
+            elif factory is browser_session:
+                factory = PlaywrightFactory(browser_parameters())
+            if isinstance(factory, PlaywrightFactory):
+                isolated = factory.isolated
+            plan = plan_execution(
+                state["objective"], router, limits, parallelism, isolated=isolated,
+                execution_id=log.execution_id, remaining_calls=inference.remaining,
+                remaining_seconds=limits.deadline - (monotonic() - log.started),
+            )
+            log.collection.update(execution_type=plan.execution_type, planned_task_count=plan.task_count,
+                                  parallelism_reason=plan.decomposition_reason)
+            log.record("execution_plan_created", "system", "plan", "running", plan.decomposition_reason,
+                       details=plan.model_dump(mode="json"))
+
+            async def prepare(client: Any, local_log: Telemetry) -> Runtime:
                 tools = await attempt(
                     lambda: discover_tools(client), node="system", kind="discovery",
-                    action="list_tools", limits=limits, log=log,
+                    action="list_tools", limits=limits, log=local_log,
                 )
-                runtime = Runtime(limits, log, inference, client, tools)
-                options = {"configurable": {"runtime": runtime},
-                           "recursion_limit": 3 * limits.max_iterations + 4}
-                async with aclosing(graph.astream(state, config=options, stream_mode="values")) as updates:
-                    async for snapshot in updates:
-                        state = snapshot
-                        if state["workflow_status"] is not None:
-                            break
-            except Failure as failure:
-                stop(state, str(failure), failure.category)
+                routing = inference.for_worker(local_log) if local_log.worker else inference
+                return Runtime(limits, local_log, routing, client, tools)
+
+            async def capture(local: AgentState, local_log: Telemetry, client: Any) -> None:
+                worker = await prepare(client, local_log)
+                await navigator_node(local, worker)
+                local_log.record("worker_navigation_completed", "navigator", "navigate", "RUNNING",
+                                 "Browser confirmed the source.", url=local["current_url"])
+                local["objective"] = state["objective"]
+                await extractor_node(local, worker)
+                local_log.record("worker_evidence_collected", "extractor", "capture", "RUNNING",
+                                 "Source evidence captured.", url=local["current_url"],
+                                 details={"evidence_count": len(local["evidence"])})
+
+            if plan.task_count > 1:
+                await collect_sources(state, plan, inference, pool, factory, capture)
+                runtime = Runtime(limits, log, inference, None, {})
+            else:
+                await stack.enter_async_context(pool.slots)
+                client = await stack.enter_async_context(pool.session(factory))
+                runtime = await prepare(client, log)
+            options = {"configurable": {"runtime": runtime},
+                       "recursion_limit": 3 * limits.max_iterations + 4}
+            async with aclosing(graph.astream(state, config=options, stream_mode="values")) as updates:
+                async for snapshot in updates:
+                    state = snapshot
+                    if state["workflow_status"] is not None:
+                        break
 
     try:
         await asyncio.wait_for(execute(), timeout=limits.deadline)
@@ -382,6 +438,11 @@ async def run_orchestrator_execution(
         stop(state, str(exc), exc.category)
     except Exception:
         stop(state, "Unexpected workflow or browser session failure.", "unexpected")
+    outcomes = log.collection.get("worker_results", [])
+    if any(w.error_category == "human_review" for w in outcomes):
+        stop(state, "A source requires human review.", "human_review", WorkflowStatus.HUMAN_REVIEW_REQUIRED)
+    elif log.collection.get("skipped_task_count") and state["workflow_status"] != WorkflowStatus.BUDGET_EXCEEDED:
+        stop(state, "Collection budget prevented required work.", "task_limit", WorkflowStatus.BUDGET_EXCEEDED)
     if state["workflow_status"] is None:
         stop(state, "Graph ended without a terminal decision.", "unexpected")
     if state["error_category"] and log.steps[-1]["error_category"] != state["error_category"]:
@@ -397,6 +458,8 @@ async def stream_orchestrator_execution(
     limits = options.get("config") or WorkflowConfig()
     # Each decision can trigger at most three operations, plus discovery and finalization.
     capacity = (3 * limits.max_iterations + 3) * (6 * limits.max_retries + 9)
+    # Each planned source can add discovery, navigation, snapshot and lifecycle events.
+    capacity += limits.max_tasks_per_run * (6 * limits.max_retries + 14) + 512
     events: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=capacity)
 
     async def produce() -> None:

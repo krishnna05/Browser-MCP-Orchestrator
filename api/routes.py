@@ -5,11 +5,10 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import FileResponse
 
 from orchestration.graph import run_orchestrator_execution
-from orchestration.router import Preview
 from orchestration.state import ExecutionResult
 
 from .dependencies import execution
-from .schemas import ErrorResponse, Health, PublicConfig, Readiness, RunRequest
+from .schemas import ErrorResponse, Health, PublicConfig, Readiness, RoutingPreview, RunRequest
 from .streaming import EventStream, events, while_connected
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -47,7 +46,7 @@ async def config(request: Request) -> PublicConfig:
 
 
 @router.post("/api/v1/routing/preview", responses={code: ERRORS[code] for code in (422, 503)})
-async def preview(request: Request, payload: RunRequest) -> Preview:
+async def preview(request: Request, payload: RunRequest) -> RoutingPreview:
     """Assess complexity and conditional routes locally, without creating model or browser clients."""
     return request.app.state.runtime.preview(payload)
 

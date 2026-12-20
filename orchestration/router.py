@@ -1,5 +1,6 @@
 """Shared deterministic routing for previews and actual invocations."""
 
+from copy import copy
 from typing import Literal
 
 from pydantic import BaseModel
@@ -49,6 +50,12 @@ class Router:
         self.strategy = strategy_for(self.complexity, mode)
         self.escalations = 0
         self.failed: dict[Role, set[str]] = {role: set() for role in ROLES}
+
+    def fork(self) -> "Router":
+        """Reuse the assessment while isolating each worker's fallback history."""
+        child = copy(self)
+        child.failed = {role: set(failed) for role, failed in self.failed.items()}
+        return child
 
     def select(
         self, role: Role, remaining: int, *, fallback: bool = False,
