@@ -155,3 +155,11 @@ nav [aria-pressed="true"] { color: var(--accent); background: #122829; border-co
 #budget-note:not(:empty) { margin-top: 12px; color: #ffd497 }
 #run-detail button { margin-top: 18px; color: #ffadab }
 #run-detail pre { max-height: 420px; overflow: auto }
+
+#experiment { min-width: 0 }
+#benchmark-note { color: var(--accent); overflow-wrap: anywhere; margin-bottom: 16px }
+#benchmark-results .panel { margin: 14px 0 }
+#benchmark-results p { margin-top: 10px; overflow-wrap: anywhere }
+#benchmark-results td:first-child { text-transform: none }
+#benchmark-results progress { display: block; width: 90px; accent-color: var(--accent) }
+#benchmark-results .mode { gap: 22px }

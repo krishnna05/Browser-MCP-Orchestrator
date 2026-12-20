@@ -252,7 +252,26 @@ async function check() {
   await remove.handlers.click();
   assert.equal(deleted, true);
   assert.equal(elements.records.children.length, 0);
+  global.fetch = async () => Response.json([]);
+  await elements["open-benchmarks"].handlers.click();
+  assert.match(elements["benchmark-note"].textContent, /No completed/);
+  const run = {experiment_id: "a".repeat(32), mode: "offline", task_count: 1,
+    label: "OFFLINE SIMULATION", dataset_version: "1.0"};
+  const stats = {attempted: 1, correct: 0, micro: {}, timings: {duration_ms: {median: 0, p95: 1}},
+    totals: {model_calls: {known_sum: 0}}, failures: {[unsafe]: 1}, categories: {simple: {attempted: 1, micro: {}}}};
+  global.fetch = async url => Response.json(url.endsWith("benchmarks") ? [run] :
+    {...run, metrics: {profiles: {[unsafe]: stats}, comparisons: []}});
+  await elements["refresh-benchmarks"].handlers.click();
+  assert.match(elements["benchmark-note"].textContent, /OFFLINE SIMULATION/);
+  const results = elements["benchmark-results"].children;
+  assert.equal(results[2].textContent, unsafe);
+  assert.ok(results[3].textContent.includes(unsafe));
+  assert.equal(results[0].children.length, 4);
+  await elements["open-workspace"].handlers.click();
+  assert.equal(elements.benchmarks.hidden, true);
   global.fetch = async () => Response.json({error: {message: unsafe}}, {status: 503});
+  await elements["open-benchmarks"].handlers.click();
+  assert.equal(elements["benchmark-note"].textContent, unsafe);
   await elements.refresh.handlers.click();
   assert.equal(elements["analytics-note"].textContent, unsafe);
 }

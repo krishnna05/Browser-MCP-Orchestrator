@@ -529,18 +529,45 @@ data: {"execution_id":"4052c18f3f874649b155bd52e44cd337","event_type":"terminal"
 }
 ```
 
+## Controlled evaluation
+
+**OFFLINE SIMULATION** · The benchmark exercises the existing production graph with deterministic simulated models, isolated fake MCP clients, disposable SQLite history and 147 original fictional pages. The grader checks expected entity, property, value, field, unit, date, source and conflict relationships independently of the engine's verdict. Expected answers remain outside model prompts. No real model or commercial performance is measured.
+
+Dataset v1.0 contains 100 tasks. Simple extraction, structured extraction, research and comparison have 15 each. Numeric/date verification, conflict detection, missing information and failure recovery have 10 each. Sixteen tasks form the fixed holdout. Use `--split development` while iterating.
+
+One full comparison ran 300 attempts with seed 42. The fixed sequential profile assigns one model to all four roles. Adaptive sequential enables the production router. Adaptive parallel changes the requested collection policy. Verification analysis separately compares the retained draft and published findings in each execution without another call.
+
+| Simulated profile | Independently correct | Workflow SUCCESS | False success | Median | P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed sequential | 68/100 | 86/100 | 21/86 | 144.46 ms | 346.77 ms |
+| Adaptive sequential | 68/100 | 86/100 | 21/86 | 139.60 ms | 233.85 ms |
+| Adaptive parallel requested | 68/100 | 86/100 | 21/86 | 136.55 ms | 287.64 ms |
+
+Task success and workflow completion divide by all attempts. False successes divide by workflows reporting SUCCESS. Each profile had a **24.42% false-success rate**, often due to extra dates, irrelevant properties or a failure to abstain. Three appropriate PARTIAL abstentions earned independent credit. Factual precision and recall use requested matches over published and required cells, respectively. Their pooled harmonic mean was **90.49%**. All 181 evaluated factual references per profile were supported. Well-cited statements can still miss the request. Conflict recall was 6/10 and abstention accuracy 3/10.
+
+For 32 matched successful collections, summed sequential duration divided by summed parallel duration was 1.92× with simulated delays. End-to-end mean differences were inconclusive. Each profile used 103 simulated calls and the same fictional estimated cost. The two simulated model identities use the same extraction algorithm. These results establish no model-quality, invoice or general latency advantage.
+
+```powershell
+.\.venv\Scripts\python.exe -m benchmarks.cli validate
+.\.venv\Scripts\python.exe -m benchmarks.cli run --mode offline --profile adaptive_parallel --limit 10 --split development
+.\.venv\Scripts\python.exe -m benchmarks.cli compare --mode offline --seed 42 --repetitions 1 --timeout 60
+```
+
+Open **Benchmarks** in the local interface to inspect completed reports. Read-only routes include `GET /api/v1/benchmarks`, `GET /api/v1/benchmarks/{experiment_id}`, and the `/comparison` and `/export` suffixes. Private results stay under `benchmarks/results/`. See the [public summary](benchmarks/SUMMARY.md) and [protocol](benchmarks/README.md) for denominators, confidence intervals, retention of failures, reproduction, resume and bounded pilots. Before live evaluation, verify isolated local browser access on the owned fixture server, preview a small development campaign with `--dry-run`, then obtain explicit authorization. No live model campaign ran. Real browser validation was blocked by the missing project-local Playwright MCP package.
+
 ## Verification
 
-The Phase 06 offline suite passed **385 tests** on Windows Python 3.13.5, with **98.56% orchestration**, **98.76% API** and **98.37% storage** line coverage. The checks included simulated review, citation identity, conflict handling, parallel attribution, SSE cancellation, shared reservations, SQLite lifecycle, report privacy and historical pricing.
+Windows Python 3.13.5 passed **430 offline tests** with zero failures or skips. Measured line coverage was **98.60% orchestration**, **98.71% API**, **98.37% storage** and **94.17% benchmarks**.
 
 After dependencies are installed, tests run offline with simulated clients. The interface test runs plain JavaScript in Node with a simulated DOM and Fetch stream. It needs no frontend build or browser.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m pytest --cov=orchestration --cov=api --cov=storage --cov-report=term-missing
+.\.venv\Scripts\python.exe -m pytest --cov=orchestration --cov=api --cov=storage --cov=benchmarks --cov-report=term-missing
 .\.venv\Scripts\python.exe -m coverage report --include='orchestration/*' --precision=2
 .\.venv\Scripts\python.exe -m coverage report --include='api/*' --precision=2
 .\.venv\Scripts\python.exe -m coverage report --include='storage/*' --precision=2
+.\.venv\Scripts\python.exe -m coverage report --include='benchmarks/*' --precision=2
 ```
 
 ## Boundaries and limitations

@@ -45,6 +45,8 @@ async def test_schema_and_docs(client):
         "/health", "/ready", "/api/v1/config", RUN, RUN + "/stream", "/api/v1/routing/preview",
         "/api/v1/history", "/api/v1/history/{execution_id}", "/api/v1/history/{execution_id}/usage",
         "/api/v1/history/{execution_id}/export",
+        "/api/v1/benchmarks", "/api/v1/benchmarks/{experiment_id}",
+        "/api/v1/benchmarks/{experiment_id}/comparison", "/api/v1/benchmarks/{experiment_id}/export",
         *("/api/v1/analytics/" + view for view in ("overview", "models", "agents", "strategies", "trends")),
     }
     request = schema["components"]["schemas"]["RunRequest"]

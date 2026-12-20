@@ -23,6 +23,7 @@
     <button id="open-workspace" aria-pressed="true">Workspace</button>
     <button id="open-archive" aria-pressed="false">History</button>
     <button id="open-analytics" aria-pressed="false">Analytics</button>
+    <button id="open-benchmarks" aria-pressed="false">Benchmarks</button>
   </nav>
   <div id="workspace">
   <section class="intro">
@@ -196,6 +197,12 @@
     <p id="analytics-note" role="status"></p>
     <dl id="totals" class="panel usage" hidden></dl>
     <div id="charts"></div>
+  </section>
+  <section id="benchmarks" hidden>
+    <div class="intro"><h2>Benchmark results</h2><button id="refresh-benchmarks">Refresh</button></div>
+    <div class="mode"><label for="experiment">Experiment</label><select id="experiment" disabled></select></div>
+    <p role="status" id="benchmark-note"></p>
+    <div id="benchmark-results"></div>
   </section>
 </main>
 </body>

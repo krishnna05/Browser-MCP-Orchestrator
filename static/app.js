@@ -476,14 +476,15 @@ async function request(path, options = {}) {
   return data;
 }
 
-for (const view of ["workspace", "archive", "analytics"]) {
+for (const view of ["workspace", "archive", "analytics", "benchmarks"]) {
   byId("open-" + view).addEventListener("click", () => {
-    for (const name of ["workspace", "archive", "analytics"]) {
+    for (const name of ["workspace", "archive", "analytics", "benchmarks"]) {
       byId(name).hidden = view !== name;
       byId("open-" + name).ariaPressed = String(view === name);
     }
     if (view === "archive") return loadPage(1);
     if (view === "analytics") return analytics();
+    if (view === "benchmarks") return loadBenchmarks();
   });
 }
 
@@ -638,3 +639,109 @@ async function analytics() {
   }
 }
 byId("refresh").addEventListener("click", analytics);
+
+const experiment = byId("experiment");
+const benchmarkResults = byId("benchmark-results");
+const benchmarkNote = byId("benchmark-note");
+let benchmarkRequest = 0;
+
+function measurementsTable(title, columns, rows) {
+  const section = document.createElement("section");
+  section.className = "panel table-scroll";
+  const table = document.createElement("table");
+  table.append(element("caption", title));
+  const header = document.createElement("tr");
+  header.append(...columns.map(name => element("th", name)));
+  table.append(header);
+  for (const data of rows) {
+    const row = document.createElement("tr");
+    for (const value of data) row.append(typeof value === "object" && value ? value : element("td", value ?? "—"));
+    table.append(row);
+  }
+  section.append(table);
+  benchmarkResults.append(section);
+}
+
+function rate(value) {
+  const cell = element("td", value == null ? "—" : (100 * value).toFixed(1) + "%");
+  if (value != null) {
+    const bar = document.createElement("progress");
+    bar.max = 1;
+    bar.value = value;
+    bar.ariaLabel = cell.textContent;
+    cell.append(bar);
+  }
+  return cell;
+}
+
+async function showBenchmark() {
+  const token = ++benchmarkRequest;
+  benchmarkResults.replaceChildren();
+  const path = "benchmarks/" + encodeURIComponent(experiment.value);
+  try {
+    const data = await request(path);
+    if (token !== benchmarkRequest) return;
+    benchmarkNote.textContent = data.label + " · Dataset " + data.dataset_version + " · " + data.task_count +
+      " tasks · " + data.experiment_id + (data.mode === "live_model" ? "" : " · Simulated model, fictional costs");
+    const links = document.createElement("div");
+    links.className = "mode";
+    for (const type of ["markdown", "json", "csv", "failures"]) {
+      const link = element("a", "Download " + type.toUpperCase());
+      link.href = "/api/v1/" + path + "/export?format=" + type;
+      links.append(link);
+    }
+    benchmarkResults.append(links);
+    const profiles = Object.entries(data.metrics.profiles);
+    measurementsTable("Quality and resources by profile", ["Profile", "Correct / tried", "Task success",
+      "Workflow success", "False success", "Factual F1", "Citations", "Unsupported", "Median", "P95",
+      "Calls", "Known USD", "Cost coverage"], profiles.map(([profile, s]) => [
+      profile, s.correct + " / " + s.attempted, rate(s.task_success_rate), rate(s.workflow_completion_rate),
+      rate(s.false_success_rate), rate(s.micro.factual_f1), rate(s.micro.citation_correctness),
+      rate(s.micro.unsupported_claim_rate), ms(s.timings.duration_ms.median), ms(s.timings.duration_ms.p95),
+      s.totals.model_calls.known_sum, usd(s.known_subtotal_usd), rate(s.known_cost_coverage)]));
+    if (data.metrics.comparisons.length) {
+      measurementsTable("Paired observations", ["Baseline", "Variant", "Pairs", "Timed pairs", "Mean change",
+        "Collection pairs", "Collection speedup"], data.metrics.comparisons.map(c => [c.baseline, c.variant, c.pairs,
+        c.latency_pairs, ms(c.task_latency_delta_ms.mean), c.collection_pairs,
+        c.collection_speedup == null ? "—" : c.collection_speedup.toFixed(2) + "×"]));
+    }
+    for (const [name, stats] of profiles) {
+      benchmarkResults.append(element("h3", name));
+      const reasons = Object.entries(stats.failures).map(([key, count]) => key + " (" + count + ")");
+      benchmarkResults.append(element("p", reasons.length ? "Failed checks · " + reasons.join(", ") : "No failed checks."));
+      measurementsTable("Category results", ["Category", "Attempts", "Task success", "Workflow success", "Factual F1"],
+        Object.entries(stats.categories).map(([key, s]) => [key, s.attempted, rate(s.task_success_rate),
+          rate(s.workflow_completion_rate), rate(s.micro.factual_f1)]));
+    }
+  } catch (error) {
+    if (token === benchmarkRequest) benchmarkNote.textContent = error.message;
+  }
+}
+
+async function loadBenchmarks() {
+  const token = ++benchmarkRequest;
+  experiment.disabled = true;
+  experiment.replaceChildren();
+  benchmarkResults.replaceChildren();
+  benchmarkNote.textContent = "Checking local reports…";
+  try {
+    const entries = await request("benchmarks");
+    if (token !== benchmarkRequest) return;
+    if (!entries.length) {
+      benchmarkNote.textContent = "No completed benchmark reports. Start an offline campaign with the local CLI.";
+      return;
+    }
+    for (const entry of entries) {
+      const option = element("option", entry.label + " · " + entry.experiment_id);
+      option.value = entry.experiment_id;
+      experiment.append(option);
+    }
+    experiment.value = entries[0].experiment_id;
+    experiment.disabled = false;
+    return showBenchmark();
+  } catch (error) {
+    if (token === benchmarkRequest) benchmarkNote.textContent = error.message;
+  }
+}
+experiment.addEventListener("change", showBenchmark);
+byId("refresh-benchmarks").addEventListener("click", loadBenchmarks);

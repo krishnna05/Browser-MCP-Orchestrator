@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException
 from orchestration.config import ProviderConfig, load_llm_config
 from orchestration.model_registry import load_registry
 
+from .benchmarks import router as benchmark_router
 from .dependencies import ApiError, Runtime
 from .history import router as history_router
 from .routes import STATIC, router
@@ -42,6 +43,7 @@ def create_app(
     app.state.runtime = runtime
     app.include_router(router)
     app.include_router(history_router)
+    app.include_router(benchmark_router)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.exception_handler(ApiError)

@@ -58,3 +58,7 @@ docs/
 *.db-*
 *.db.lock
 *.sqlite*
+
+# Keep the benchmark protocol public and local experiments private
+!/benchmarks/README.md
+/benchmarks/results/

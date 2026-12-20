@@ -45,13 +45,17 @@ class HistoryQuery(Dates):
     page_size: int = Field(20, ge=1, le=100)
 
 
-async def repository(request: Request, response: Response):
+async def local_only(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     origin = request.headers.get("origin")
     if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
             or request.url.hostname not in {"localhost", "127.0.0.1", "::1"}
             or (origin and origin != str(request.base_url).rstrip("/"))):
         raise ApiError(403, "LOCAL_ONLY", "History requires same-origin local access.")
+
+
+async def repository(request: Request, response: Response):
+    await local_only(request, response)
     store = request.app.state.runtime.history
     if not store:
         raise ApiError(409, "HISTORY_DISABLED", "Local history is disabled.")
