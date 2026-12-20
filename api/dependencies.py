@@ -11,15 +11,18 @@ from typing import Any, get_args
 from fastapi import Request
 
 from orchestration.config import BrowserLimits, ConfigurationError, ProviderConfig, WorkflowConfig, load_llm_config
+from orchestration.cost import CostPolicy
+from orchestration.pricing import Prices, load_prices
+from storage.repository import Repository
 from orchestration.graph import build_orchestrator_graph
 from orchestration.model_registry import Registry, load_registry
 from orchestration.planner import plan_execution
 from orchestration.router import Mode, Router
-from orchestration.state import WorkflowStatus
+from orchestration.state import ClaimStatus, WorkflowStatus
 from orchestration.telemetry import redact
 from orchestration.tools import BrowserPool, PlaywrightFactory, browser_parameters, requires_review
 
-from .schemas import ErrorDetail, PublicConfig, Readiness, RoutingPreview, RunRequest, Settings
+from .schemas import ErrorDetail, PublicConfig, Readiness, RoutingPreview, RunRequest, Settings, VerificationConfig
 
 
 class ApiError(Exception):
@@ -36,6 +39,17 @@ class Runtime:
         isolated_sessions: bool = False,
     ):
         self.settings = settings
+        self.cost_policy = CostPolicy(**settings.model_dump(include=set(CostPolicy.model_fields)))
+        self.pricing_invalid = False
+        try:
+            self.prices = load_prices(settings.pricing_configuration_path)
+        except ConfigurationError:
+            self.prices = Prices()
+            self.pricing_invalid = True
+        self.history = None
+        if settings.persistence_mode != "OFF":
+            self.history = Repository(settings.database_path, full=settings.persistence_mode == "FULL",
+                                      days=settings.retention_days, limit=settings.max_records)
         self.isolated_sessions = isolated_sessions
         self.pool = BrowserPool(settings.max_global_browser_sessions)
         self.browser_limits = BrowserLimits.model_validate(settings.model_dump(include=set(BrowserLimits.model_fields)))
@@ -48,12 +62,22 @@ class Runtime:
         self.active: set[asyncio.Task] = set()
         self.closing = False
 
+    async def startup(self) -> None:
+        self.closing = False
+        if self.history:
+            try:
+                await self.history.open()
+            except Exception:
+                self.history.db.close()
+
     async def shutdown(self) -> None:
         self.closing = True
         pending = list(self.active)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        if self.history:
+            self.history.db.close()
 
     def check(self) -> tuple[Readiness, ProviderConfig | None, Callable | None, Registry | None]:
         unavailable = []
@@ -101,7 +125,21 @@ class Runtime:
         if (not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)?", model) or redact(model) != model
                 or (provider and provider.api_key and model == provider.api_key.get_secret_value())):
             model = None
+        batches = registry.policy.max_verification_batches if registry else 0
         return PublicConfig(
+            **self.cost_policy.model_dump(),
+            persistence_enabled=self.history is not None, persistence_mode=self.settings.persistence_mode,
+            history_available=bool(self.history and self.history.db.ready),
+            pricing_available=bool(registry and any(self.prices.lookup(p.provider, p.model)
+                                                    for p in registry.profiles)),
+            pricing_invalid=self.pricing_invalid, retention_days=self.settings.retention_days,
+            max_records=self.settings.max_records,
+            verification=VerificationConfig(
+                semantic_available=bool(batches and registry.policy.max_model_calls > 1
+                                        and report.configuration_present and "provider_package" not in report.unavailable),
+                max_batches=batches, claims_per_batch=registry.policy.verification_batch_size if registry else 0,
+                supported_statuses=list(get_args(ClaimStatus)),
+            ),
             browser_limits=self.browser_limits,
             provider=provider.provider if provider else None, model=model,
             max_iterations=self.settings.max_iterations,
@@ -161,6 +199,7 @@ class Runtime:
             "user_objective": payload.objective.strip(),
             "config": limits, "registry": registry, "execution_mode": payload.execution_mode,
             "profile_factory": self.profile_factory,
+            "recorder": self.history, "prices": self.prices, "cost_policy": self.cost_policy,
             "compiled_graph": self.graph, "provider_config": provider,
             "client_factory": factory, "browser_pool": self.pool,
             "isolated_sessions": self.isolated(factory), "parallelism": payload.parallelism,

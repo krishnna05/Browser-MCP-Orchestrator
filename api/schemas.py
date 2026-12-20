@@ -1,17 +1,26 @@
 """Public contracts and local server limits."""
 
 import os
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from orchestration.config import BrowserLimits
+from orchestration.cost import CostPolicy
 from orchestration.planner import ExecutionPlan
 from orchestration.router import Mode, Preview
-from orchestration.state import Parallelism, WorkflowStatus
+from orchestration.state import ClaimStatus, Parallelism, WorkflowStatus
+
+PersistenceMode = Literal["OFF", "METADATA", "FULL"]
 
 
-class Settings(BrowserLimits):
+class Settings(BrowserLimits, CostPolicy):
+    persistence_mode: PersistenceMode = "METADATA"
+    database_path: Path = Path("data/orchestrator.db")
+    pricing_configuration_path: Path = Path("pricing.yaml")
+    retention_days: int = Field(30, ge=1, le=365)
+    max_records: int = Field(1000, ge=1, le=10000)
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
     host: str = "127.0.0.1"
     port: int = Field(8000, ge=1, le=65535)
@@ -62,7 +71,24 @@ class Readiness(BaseModel):
     browser_connection: Literal["unverified"] = "unverified"
 
 
-class PublicConfig(BaseModel):
+class VerificationConfig(BaseModel):
+    deterministic_enabled: bool = True
+    semantic_available: bool
+    max_batches: int
+    claims_per_batch: int
+    supported_statuses: list[ClaimStatus]
+
+
+class PublicConfig(CostPolicy):
+    persistence_enabled: bool
+    persistence_mode: PersistenceMode
+    history_available: bool
+    pricing_available: bool
+    pricing_invalid: bool
+    cost_currency: Literal["USD"] = "USD"
+    retention_days: int
+    max_records: int
+    verification: VerificationConfig
     browser_limits: BrowserLimits
     provider: str | None
     model: str | None

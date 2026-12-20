@@ -41,7 +41,12 @@ async def test_schema_and_docs(client):
         assert response.status_code == 200 and "/openapi.json" in response.text
     schema = (await client.get("/openapi.json")).json()
     assert schema["info"]["version"] == "0.2.0"
-    assert set(schema["paths"]) == {"/health", "/ready", "/api/v1/config", RUN, RUN + "/stream", "/api/v1/routing/preview"}
+    assert set(schema["paths"]) == {
+        "/health", "/ready", "/api/v1/config", RUN, RUN + "/stream", "/api/v1/routing/preview",
+        "/api/v1/history", "/api/v1/history/{execution_id}", "/api/v1/history/{execution_id}/usage",
+        "/api/v1/history/{execution_id}/export",
+        *("/api/v1/analytics/" + view for view in ("overview", "models", "agents", "strategies", "trends")),
+    }
     request = schema["components"]["schemas"]["RunRequest"]
     assert request["required"] == ["objective"] and not request["additionalProperties"]
     for suffix, kind in [("", "application/json"), ("/stream", "text/event-stream")]:

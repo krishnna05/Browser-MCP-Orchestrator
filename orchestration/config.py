@@ -86,7 +86,7 @@ def load_llm_config(
 
 
 @asynccontextmanager
-async def model_session(settings: ProviderConfig) -> AsyncIterator[Any]:
+async def model_session(settings: ProviderConfig, *, output_limit: int | None = None) -> AsyncIterator[Any]:
     provider = settings.provider
     if not settings.api_key or not settings.api_key.get_secret_value().strip():
         raise ConfigurationError(f"Missing {provider.upper()}_API_KEY for {provider}.")
@@ -96,6 +96,8 @@ async def model_session(settings: ProviderConfig) -> AsyncIterator[Any]:
                 model=settings.model, temperature=0.0, max_retries=0,
                 http_client=sync_client, http_async_client=async_client,
             )
+            if output_limit:
+                options["max_tokens"] = output_limit
             try:
                 if provider == "groq":
                     from langchain_groq import ChatGroq

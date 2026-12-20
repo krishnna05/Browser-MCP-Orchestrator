@@ -19,6 +19,12 @@
   </div>
 </header>
 <main class="wrap">
+  <nav aria-label="Execution views">
+    <button id="open-workspace" aria-pressed="true">Workspace</button>
+    <button id="open-archive" aria-pressed="false">History</button>
+    <button id="open-analytics" aria-pressed="false">Analytics</button>
+  </nav>
+  <div id="workspace">
   <section class="intro">
     <div><h2>Execution workspace</h2>
       <p>Run a browser research task and follow the evidence through four agents.</p></div>
@@ -112,6 +118,14 @@
   </dl>
   <section class="panel" id="usage" hidden>
     <h3>Model usage</h3>
+    <p id="pricing-note"></p>
+    <dl class="usage">
+      <div><dt>Estimated USD</dt><dd id="cost"></dd></div>
+      <div><dt>Budget remaining</dt><dd id="remaining"></dd></div>
+      <div><dt>Calls remaining</dt><dd id="calls-left"></dd></div>
+      <div><dt>Verification</dt><dd id="review-time"></dd></div>
+    </dl>
+    <p id="budget-note" role="status"></p>
     <dl class="usage">
       <div><dt>Input tokens</dt><dd id="tokens-in"></dd></div>
       <div><dt>Output tokens</dt><dd id="tokens-out"></dd></div>
@@ -119,6 +133,26 @@
       <div><dt>Escalations</dt><dd id="escalations"></dd></div>
       <div><dt>Model time</dt><dd id="model-time"></dd></div>
     </dl>
+  </section>
+  <section class="panel routing" id="verification" hidden>
+    <div class="timeline-heading">
+      <h3>Evidence verification</h3>
+      <span id="verification-time"></span>
+    </div>
+    <div class="badges" id="verification-counts"></div>
+    <p id="verification-summary"></p>
+    <div class="table-scroll">
+      <table aria-label="Claim verification">
+        <thead><tr><th>Claim</th><th>Status</th><th>Sources</th><th>Evidence</th></tr></thead>
+        <tbody id="claims"></tbody>
+      </table>
+    </div>
+    <section id="conflict-panel" hidden>
+      <h4>Source comparisons</h4>
+      <div id="conflicts"></div>
+    </section>
+    <h4>Verification limitations</h4>
+    <ul id="limitations"></ul>
   </section>
   <section class="panel report">
     <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H5V3zM9 12h6M9 16h4M14 3v5h5"/></svg>Final report</h3>
@@ -129,6 +163,39 @@
       <h4>Sources</h4><ul id="sources"></ul>
     </div>
     <details><summary>Execution history</summary><ol id="history"></ol></details>
+  </section>
+  </div>
+  <section id="archive" hidden>
+    <div class="intro"><h2>Execution history</h2><p id="privacy"></p></div>
+    <form id="filters" class="mode">
+      <label>Outcome <select id="filter-status"><option value="">All</option><option>SUCCESS</option>
+        <option>PARTIAL</option><option>FAILED</option><option>BUDGET_EXCEEDED</option>
+        <option>HUMAN_REVIEW_REQUIRED</option></select></label>
+      <label>Strategy <select id="filter-strategy"><option value="">All</option>
+        <option>lightweight</option><option>standard</option><option>enhanced</option></select></label>
+      <label>Collection <select id="filter-type"><option value="">All</option>
+        <option>SEQUENTIAL</option><option>PARALLEL</option></select></label>
+      <label>Model <input id="filter-model" maxlength="160"></label>
+      <label>From UTC <input id="filter-start" type="date"></label>
+      <label>Through UTC <input id="filter-end" type="date"></label>
+      <button>Apply filters</button>
+    </form>
+    <div class="panel">
+      <p id="archive-note" role="status"></p>
+      <div class="table-scroll"><table aria-label="Stored executions" id="runs-table" hidden>
+        <thead><tr><th>Started UTC</th><th>Execution</th><th>Outcome</th><th>Strategy</th><th>Collection</th>
+          <th>Duration</th><th>Estimate</th><th>Sources</th><th>Actions</th></tr></thead>
+        <tbody id="records"></tbody>
+      </table></div>
+      <div class="mode"><button id="previous" disabled>Previous</button><button id="next" disabled>Next</button></div>
+    </div>
+    <article class="panel routing" id="run-detail" hidden></article>
+  </section>
+  <section id="analytics" hidden>
+    <div class="intro"><h2>Operational analytics</h2><button id="refresh">Refresh</button></div>
+    <p id="analytics-note" role="status"></p>
+    <dl id="totals" class="panel usage" hidden></dl>
+    <div id="charts"></div>
   </section>
 </main>
 </body>

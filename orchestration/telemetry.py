@@ -1,11 +1,14 @@
 """Per-execution event history and terminal result assembly."""
 
+import asyncio
 import re
 from collections.abc import Callable
 from time import monotonic
 
+from .cost import CostPolicy, CostSummary, Ledger
+from .pricing import Prices
 from .router import Mode
-from .state import AgentState, ExecutionResult, ModelUsage, StepRecord, WorkerResult, WorkflowStatus, utc_now
+from .state import AgentState, ExecutionResult, ModelUsage, StepRecord, Verification, WorkerResult, WorkflowStatus, utc_now
 
 
 def redact(value: str) -> str:
@@ -42,6 +45,37 @@ def usage_summary(steps: list[StepRecord]) -> ModelUsage:
     )
 
 
+def report_sections(report: Verification) -> list[str]:
+    numbers = {c.evidence_id: c.number for c in report.citations}
+
+    def references(ids):
+        return " ".join(f"[{numbers[key]}]" for key in ids if key in numbers)
+
+    sections = [report.verification_summary]
+    groups = {}
+    for claim in report.claims:
+        if claim.verification_status == "SUPPORTED":
+            title = {"INFERENCE": "Supported interpretations", "ATTRIBUTED_STATEMENT": "Source statements"}.get(
+                claim.claim_type, "Verified findings",
+            )
+            text = " ".join(claim.claim_text.split())
+            groups.setdefault(title, []).append(f"- {text} {references(claim.verified_evidence_ids)}")
+        else:
+            groups.setdefault("Incomplete or disputed findings", []).append(
+                f"- {claim.claim_id} · {claim.verification_status} · {claim.verification_reason}"
+            )
+    for conflict in report.conflicts:
+        lines = groups.setdefault("Source comparisons", [])
+        lines.append(f"- {conflict.explanation} {references(conflict.evidence_ids)}")
+        for text, key in zip(conflict.reported_values, conflict.evidence_ids):
+            lines.append(f'  “{text}” {references([key])}')
+    if report.citations:
+        groups["Sources"] = [f"[{c.number}] {c.source_url} · {c.evidence_id}" for c in report.citations]
+    if report.verification_limitations:
+        groups["Verification limitations"] = report.verification_limitations
+    return sections + [title + "\n" + "\n".join(lines) for title, lines in groups.items()]
+
+
 class Telemetry:
     def __init__(self, execution_id: str, send: Callable[[dict], None], mode: Mode = "auto"):
         self.mode = mode
@@ -51,8 +85,12 @@ class Telemetry:
         self.steps: list[StepRecord] = []
         self.model_calls = self.tool_calls = self.retries = 0
         self.root = self
+        self.ledger = Ledger(execution_id, Prices(), CostPolicy())
+        self.recorder = None
         self.worker: WorkerResult | None = None
         self.collection: dict = {}
+        self.verification = Verification()
+        self.verification_batches = 0
 
     def for_worker(self, worker: WorkerResult) -> "Telemetry":
         child = Telemetry(self.execution_id, self.send, self.mode)
@@ -90,18 +128,65 @@ class Telemetry:
         else:
             self.send({**step, "result": result.model_dump(mode="json")})
 
-    def finish(self, state: AgentState) -> ExecutionResult:
+        if kind == "model" and details and "invocation_id" in details:
+            self._account(node, status, duration, details)
+
+    def _account(self, node: str, status: str, duration: float, details: dict) -> None:
+        ledger = self.root.ledger
+        budget = ledger.budget
+        previous = len(budget.warnings)
+        call = ledger.settle(
+            details["invocation_id"], status=status, duration_ms=duration,
+            worker_id=self.worker.worker_id if self.worker else None, agent_role=node,
+            invocation_purpose="verification" if details.get("verification") else node,
+            fallback=bool(details.get("fallback_category")),
+            **{k: details.get(k) for k in (
+                "provider", "model", "started_at", "input_tokens", "output_tokens", "cached_tokens",
+                "total_tokens", "retry", "fallback_category", "escalation_level",
+            )},
+        )
+        budget.remaining_model_calls = budget.max_model_calls - self.root.model_calls
+        self.record("model_usage_recorded", node, "usage", status, "Model attempt recorded.",
+                    details=call.model_dump(mode="json", exclude={"pricing_snapshot"}))
+        self.record("cost_updated", node, "estimate", "running", "Updated model cost estimate.",
+                    details={"cost_summary": ledger.summary().model_dump(mode="json"),
+                             "budget_summary": budget.model_dump(mode="json"),
+                             "model_usage": usage_summary(self.root.steps).model_dump()})
+        for warning in budget.warnings[previous:]:
+            self.record("budget_warning", node, "estimate", "warning", warning)
+
+    async def persist(self, operation: str, *args) -> bool:
+        if self.recorder is None:
+            return False
+        try:
+            await getattr(self.recorder, operation)(*args)
+            return True
+        except Exception:
+            self.record("persistence_warning", "system", operation, "warning",
+                        "Local history write unavailable.", error="storage")
+            return False
+
+    async def checkpoint(self, key: str) -> None:
+        if key in self.ledger.calls:
+            await self.persist("checkpoint", self.ledger.calls[key])
+
+    def finish(self, state: AgentState, *, emit: bool = True) -> ExecutionResult:
         status = state["workflow_status"] or WorkflowStatus.FAILED
         reason = state["termination_reason"] or "Workflow ended without a decision."
         missing = state["missing_requirements"]
         if status != WorkflowStatus.SUCCESS and not missing:
             missing = [state["objective"] or "A nonempty objective"]
+        metrics = self.verification.verification_metrics
+        if not self.verification.claims:
+            metrics.unique_source_count = len({e["source_url"] for e in state["evidence"]
+                                              if e["content_type"] == "text"})
         sections = [f"### {status.value}", reason]
-        if state["summary"]:
-            sections.append(state["summary"])
+        if self.verification.claims:
+            sections.extend(report_sections(self.verification))
         if missing:
-            sections.append("Still needed\n" + "\n".join(f"- {item}" for item in missing))
-        if state["evidence"]:
+            gaps = [" ".join(re.sub(r"\[\s*\d+\s*\]", "", item).split()) for item in missing]
+            sections.append("Still needed\n" + "\n".join(f"- {item}" for item in gaps))
+        if state["evidence"] and not self.verification.citations:
             sources = [
                 f"- {e['evidence_id']}  {e['source_url']}" + (" (cited)" if e["evidence_id"] in state["cited_ids"] else "")
                 for e in state["evidence"]
@@ -113,8 +198,20 @@ class Telemetry:
         if self.collection.get("planned_task_count") == 1:
             complete = status == WorkflowStatus.SUCCESS
             self.collection.update(completed_task_count=int(complete), failed_task_count=int(not complete))
+        if self.verification.claims:
+            self.record("report_generated", "system", "report", "completed", "Evidence report assembled.")
+        budget = self.ledger.budget
+        budget.remaining_model_calls = budget.max_model_calls - self.model_calls
+        if status == WorkflowStatus.BUDGET_EXCEEDED:
+            budget.stop_cause = {"deadline": "EXECUTION_DEADLINE", "model_budget": "MODEL_CALL_LIMIT"}.get(
+                state["error_category"], budget.stop_cause or (state["error_category"] or "budget").upper(),
+            )
+        cost = self.ledger.summary()
+        if self.model_calls != len(self.ledger.calls):
+            cost = CostSummary(cost_status="UNKNOWN", estimated_cost_usd=None, known_cost_subtotal_usd=None)
         result = ExecutionResult(
-            **self.collection, complexity=complexity, model_usage=usage_summary(self.steps),
+            cost_summary=cost, budget_summary=budget, invocations=list(self.ledger.calls.values()),
+            **self.verification.model_dump(), **self.collection, complexity=complexity, model_usage=usage_summary(self.steps),
             strategy=routing.get("strategy"), execution_mode=self.mode,
             execution_id=self.execution_id, objective=state["objective"], workflow_status=status,
             final_report=redact("\n\n".join(sections)), termination_reason=reason,
@@ -124,6 +221,26 @@ class Telemetry:
             finished_at=utc_now(), duration_ms=elapsed_ms(self.started),
             evidence=state["evidence"], execution_steps=self.steps,
         )
-        self.record("terminal", "system", "finish", status.value, reason,
+        if emit:
+            self.terminal(result, state)
+        return result
+
+    def terminal(self, result: ExecutionResult, state: AgentState) -> None:
+        self.record("terminal", "system", "finish", result.workflow_status.value, result.termination_reason,
                     error=state["error_category"], duration=result.duration_ms, result=result)
+
+    async def finalize(self, state: AgentState) -> ExecutionResult:
+        result = self.finish(state, emit=False)
+        if self.recorder is not None:
+            try:
+                stored = await self.persist("finish", result, state["error_category"])
+            except asyncio.CancelledError:
+                await self.persist("cancel", result)
+                raise
+            result.history_available = stored
+            result.persistence_status = "RECORDED" if stored else "FAILED"
+            if stored:
+                self.record("execution_persisted", "system", "finish", "completed", "Local history recorded.")
+            result.execution_steps = self.steps
+        self.terminal(result, state)
         return result

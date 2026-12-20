@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass
 from time import monotonic
@@ -14,6 +15,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import START, StateGraph
 
 from .config import ConfigurationError, ProviderConfig, WorkflowConfig, load_llm_config
+from .cost import BudgetStop, CostPolicy, Ledger
+from .pricing import Prices
 from .evidence import collect, select_evidence
 from .inference import Inference
 from .model_registry import ModelProfile, Registry, RoutingPolicy, load_registry
@@ -26,6 +29,7 @@ from .state import (
     WorkflowStatus, create_initial_state,
 )
 from .telemetry import Telemetry, redact
+from .verification import assess, semantic_review, summarize
 from .tools import (
     BrowserPool, PlaywrightFactory, browser_parameters, browser_session,
     execute_mcp_tool_safely, extract_target_url,
@@ -108,6 +112,20 @@ async def ask(state: AgentState, runtime: Runtime, node: str, prompt: str, schem
         if schema:
             decision = schema.model_validate(response)
             if isinstance(decision, EvaluatorDecision):
+                started = monotonic()
+                required = max(router.complexity.estimated_source_count,
+                               len(state.get("collection", [])) or len(set(target_urls(state["objective"]))))
+                report = assess(decision, state, visible, required)
+                old = runtime.log.verification.verification_metrics
+                if old.initial_draft_findings:
+                    report.verification_metrics.initial_draft_findings = old.initial_draft_findings
+                    report.verification_metrics.initial_invalid_citations = old.initial_invalid_citations
+                report.verification_metrics.verification_duration_ms = (
+                    old.verification_duration_ms + (monotonic() - started) * 1000
+                )
+                runtime.log.verification = report
+                if report.verification_metrics.invalid_citation_count:
+                    raise Failure("invalid_evidence", "A citation lacks matching confirmed source text.")
                 verify_findings(decision, state, visible, router)
             return decision
         calls = getattr(response, "tool_calls", None)
@@ -126,10 +144,6 @@ def verify_findings(
 ) -> None:
     if decision.is_complete and any(w["status"] != "COMPLETED" for w in state.get("collection", [])):
         raise Failure("missing_evidence", "Some requested sources could not be collected.")
-    for finding in decision.findings:
-        snippet = visible.get(finding.evidence_id, "")
-        if " ".join(finding.quote.split()) not in " ".join(snippet.split()):
-            raise Failure("invalid_evidence", "A finding lacks matching source text.")
     if not decision.is_complete:
         return
     if decision.missing_requirements or not decision.findings or not decision.summary_markdown.strip():
@@ -221,6 +235,7 @@ async def browser_action(state: AgentState, runtime: Runtime, role: str, name: s
                 state["objective"], runtime.limits, binary=binary,
             )
         for item in records[len(state["evidence"]):]:
+            item["metadata"].update(execution_id=state["execution_id"], confirmed_url=observation.source_url)
             runtime.log.record("evidence", role, "collect", "running", "New evidence collected.",
                                url=item["source_url"])
         if not observation.text:
@@ -261,30 +276,83 @@ async def extractor_node(state: AgentState, runtime: Runtime) -> AgentState:
     return await browser_action(state, runtime, "extractor", "snapshot", {})
 
 
+async def verify_draft(state: AgentState, runtime: Runtime, eligible: bool) -> None:
+    log = runtime.log
+    report = log.verification
+    metrics = report.verification_metrics
+    started = monotonic()
+
+    def emit(kind, message, **details):
+        log.record(kind, "evaluator", "verify", "running", message, details=details)
+
+    emit("verification_started", "Checking the evaluator's draft.")
+    emit("claims_extracted", f"Checking {len(report.claims)} claims.", claim_count=len(report.claims))
+    emit("citations_validated", f"{metrics.valid_citation_count} valid and {metrics.invalid_citation_count} invalid citations.",
+         sources=metrics.unique_source_count)
+    emit("numerical_checks_completed", "Checked values, scope and polarity.")
+    unresolved = sum(c.resolution_status == "UNRESOLVED" for c in report.conflicts)
+    if unresolved:
+        emit("contradiction_detected", "Source comparison requires attention.", conflicts=unresolved)
+    try:
+        if eligible:
+            await semantic_review(report, state, runtime.inference)
+    finally:
+        summarize(report, runtime.inference)
+        metrics.verification_duration_ms = round(metrics.verification_duration_ms + (monotonic() - started) * 1000, 3)
+        log.record("verification_completed", "evaluator", "verify",
+                   "incomplete" if metrics.unverified_claims else "completed", report.verification_summary,
+                   duration=metrics.verification_duration_ms, details=metrics.model_dump())
+
+
 async def evaluator_node(state: AgentState, runtime: Runtime) -> AgentState:
     if state["evidence"] and state["evaluated_count"] == len(state["evidence"]):
         raise Failure("no_progress", "No new evidence since the previous assessment.")
-    decision: EvaluatorDecision = await ask(
-        state, runtime, "evaluator",
-        "Assess every objective requirement using only supplied evidence JSON lines. "
-        "For each completed requirement return a finding with its evidence_id and a short "
-        "verbatim quote from that record's text. List missing requirements and provide a "
-        "concise factual summary_markdown. Mark complete only if all requirements are supported. "
-        "Budget never implies completion. Do not claim an execution status.",
-        EvaluatorDecision,
-    )
+    log = runtime.log
+    previous = log.verification
+    decision = None
+    try:
+        decision = await ask(
+            state, runtime, "evaluator",
+            "Assess each requirement using only evidence JSON lines. Return one atomic, self-contained "
+            "claim_text per finding with its claim_type, requirement label, evidence_id and verbatim "
+            "quote containing the full relevant sentence including qualifiers. Cite different sources in "
+            "separate findings. Preserve dates, units and negation. Never generate reference numbers. "
+            "List gaps and give a short summary_markdown. Mark complete only when all requirements are "
+            "supported. Budget never implies completion. Do not claim an execution status.",
+            EvaluatorDecision,
+        )
+    finally:
+        if log.verification is not previous:
+            await verify_draft(state, runtime, decision is not None)
     state["evaluated_count"] = len(state["evidence"])
+    report = log.verification
+    metrics = report.verification_metrics
     missing = list(dict.fromkeys(map(redact, decision.missing_requirements)))
-    completed = list(dict.fromkeys(redact(item.requirement) for item in decision.findings))
-    if completed:
-        state["completed_requirements"] = completed
+    labels = report.claim_requirements
+    supported = [c for c in report.claims if c.verification_status == "SUPPORTED"]
+    state["completed_requirements"] = [
+        label for key, label in labels.items()
+        if all(c.verification_status == "SUPPORTED" for c in report.claims if key in c.requirement_ids)
+    ]
+    state["cited_ids"] = list(dict.fromkeys(key for c in supported for key in c.verified_evidence_ids))
     if "collection" in state:
         missing = list(dict.fromkeys(state["missing_requirements"] + missing))
     state["missing_requirements"] = missing
-    if decision.findings and decision.summary_markdown.strip():
-        state["cited_ids"] = list(dict.fromkeys(item.evidence_id for item in decision.findings))
-        state["summary"] = redact(decision.summary_markdown.strip())
     if decision.is_complete:
+        definitive = re.search(r"(?i)\b(?:definitive|correct|resolve|settle|decide|which is true)\b", state["objective"])
+        disagreement = (metrics.unresolved_conflicts and not definitive and re.search(
+            r"(?i)\b(?:identify|find|list|report|show|describe)\s+(?:the |any )?(?:disagreements?|conflicts?|contradictions?)\b",
+            state["objective"],
+        ))
+        gaps = [c for c in report.claims if c.verification_status != "SUPPORTED"
+                and not (disagreement and c.verification_status == "CONFLICTING")]
+        if gaps or metrics.source_coverage != 1 or (metrics.unresolved_conflicts and not disagreement):
+            state["missing_requirements"] = list(dict.fromkeys(
+                [labels[c.requirement_ids[0]] for c in gaps]
+            )) or ["Complete, consistent evidence from all required sources"]
+            return stop(state, "Claim support or source coverage remains incomplete.", "verification_failed")
+        if disagreement:
+            state["completed_requirements"].append("Identified conflicting source statements")
         return stop(state, "Evaluator confirmed the objective with cited evidence.",
                     status=WorkflowStatus.SUCCESS)
     state["missing_requirements"] = missing or [state["objective"]]
@@ -332,16 +400,20 @@ async def run_orchestrator_execution(
     model: Any = None, provider_config: ProviderConfig | None = None,
     registry: Registry | None = None, execution_mode: Mode = "auto",
     profile_factory: Callable[[ModelProfile], Any] | None = None,
+    prices: Prices | None = None, cost_policy: CostPolicy | None = None, recorder: Any = None,
     config: WorkflowConfig | None = None, on_event: Callable[[dict], None] = lambda _: None,
 ) -> ExecutionResult:
     """Borrow an injected client or own the session opened by client_factory."""
     state = create_initial_state(redact(user_objective))
     log = Telemetry(state["execution_id"], on_event, execution_mode)
     limits = config or WorkflowConfig()
+    log.recorder = recorder
+    log.ledger = Ledger(log.execution_id, prices or Prices(), cost_policy or CostPolicy())
     log.record("start", "system", "start", "running", "Starting browser workflow.")
 
     async def execute() -> None:
         nonlocal state
+        await log.persist("start", log.execution_id, state["started_at"], execution_mode)
         if not state["objective"] or len(state["objective"]) > 4096:
             raise Failure("invalid_objective", "Provide an objective between 1 and 4096 characters.")
         if requires_review(user_objective) or state["objective"] != user_objective.strip():
@@ -359,6 +431,10 @@ async def run_orchestrator_execution(
                     if not settings.api_key:
                         raise ConfigurationError(f"Missing {settings.provider.upper()}_API_KEY for {settings.provider}.")
                     catalog = load_registry(settings)
+            budget = log.ledger.budget
+            budget.max_model_calls = budget.remaining_model_calls = catalog.policy.max_model_calls
+            log.record("budget_initialized", "system", "budget", "running", "Execution limits initialized.",
+                       details=budget.model_dump(mode="json"))
             router = Router(catalog, state["objective"], execution_mode)
             assessment = router.complexity
             log.record("complexity_assessed", "system", "assess", "running",
@@ -368,6 +444,7 @@ async def run_orchestrator_execution(
                        details={"strategy": router.strategy, "execution_mode": execution_mode})
             if not router.select("evaluator", catalog.policy.max_model_calls):
                 raise ConfigurationError("No compatible evaluator model is configured.")
+            await log.persist("running", log.execution_id)
             inference = Inference(router, limits, log, stack, model, profile_factory)
             graph = compiled_graph or build_orchestrator_graph()
             pool = browser_pool or BrowserPool(limits.max_global_browser_sessions)
@@ -385,6 +462,10 @@ async def run_orchestrator_execution(
                 execution_id=log.execution_id, remaining_calls=inference.remaining,
                 remaining_seconds=limits.deadline - (monotonic() - log.started),
             )
+            log.verification.verification_metrics.required_source_count = max(
+                assessment.estimated_source_count, plan.task_count,
+            )
+            log.verification.verification_metrics.source_coverage = 0.0
             log.collection.update(execution_type=plan.execution_type, planned_task_count=plan.task_count,
                                   parallelism_reason=plan.decomposition_reason)
             log.record("execution_plan_created", "system", "plan", "running", plan.decomposition_reason,
@@ -428,19 +509,32 @@ async def run_orchestrator_execution(
         await asyncio.wait_for(execute(), timeout=limits.deadline)
     except asyncio.CancelledError:
         stop(state, "Workflow cancelled.", "cancelled", WorkflowStatus.FAILED)
-        log.finish(state)
+        await log.finalize(state)
         raise
+    except BudgetStop as exc:
+        log.ledger.budget.stop_cause = exc.cause
+        stop(state, str(exc), exc.cause.lower(), WorkflowStatus.BUDGET_EXCEEDED)
     except asyncio.TimeoutError:
         stop(state, "Workflow deadline reached.", "deadline", WorkflowStatus.BUDGET_EXCEEDED)
     except ConfigurationError as exc:
         stop(state, str(exc), "configuration")
     except Failure as exc:
-        stop(state, str(exc), exc.category)
+        status = WorkflowStatus.BUDGET_EXCEEDED if exc.category == "model_budget" else None
+        stop(state, str(exc), exc.category, status)
     except Exception:
         stop(state, "Unexpected workflow or browser session failure.", "unexpected")
     outcomes = log.collection.get("worker_results", [])
-    if any(w.error_category == "human_review" for w in outcomes):
+    if state["workflow_status"] == WorkflowStatus.HUMAN_REVIEW_REQUIRED:
+        log.ledger.budget.stop_cause = None
+    elif any(w.error_category == "human_review" for w in outcomes):
         stop(state, "A source requires human review.", "human_review", WorkflowStatus.HUMAN_REVIEW_REQUIRED)
+    elif log.ledger.budget.stop_cause:
+        cause = log.ledger.budget.stop_cause
+        reason = state["termination_reason"] if state["error_category"] == cause.lower() else None
+        stop(state, reason or "Execution stopped by the monetary budget or token bounds.", cause.lower(),
+             WorkflowStatus.BUDGET_EXCEEDED)
+        log.record("monetary_budget_exceeded", "system", "budget", "BUDGET_EXCEEDED",
+                   state["termination_reason"], details=log.ledger.budget.model_dump(mode="json"))
     elif log.collection.get("skipped_task_count") and state["workflow_status"] != WorkflowStatus.BUDGET_EXCEEDED:
         stop(state, "Collection budget prevented required work.", "task_limit", WorkflowStatus.BUDGET_EXCEEDED)
     if state["workflow_status"] is None:
@@ -448,7 +542,7 @@ async def run_orchestrator_execution(
     if state["error_category"] and log.steps[-1]["error_category"] != state["error_category"]:
         log.record("failure", "system", "stop", "failure", state["termination_reason"],
                    error=state["error_category"])
-    return log.finish(state)
+    return await log.finalize(state)
 
 
 async def stream_orchestrator_execution(
@@ -459,7 +553,7 @@ async def stream_orchestrator_execution(
     # Each decision can trigger at most three operations, plus discovery and finalization.
     capacity = (3 * limits.max_iterations + 3) * (6 * limits.max_retries + 9)
     # Each planned source can add discovery, navigation, snapshot and lifecycle events.
-    capacity += limits.max_tasks_per_run * (6 * limits.max_retries + 14) + 512
+    capacity += limits.max_tasks_per_run * (6 * limits.max_retries + 14) + 812
     events: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=capacity)
 
     async def produce() -> None:

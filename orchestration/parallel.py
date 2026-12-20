@@ -6,6 +6,7 @@ from time import monotonic
 from typing import Any
 
 from .config import WorkflowConfig
+from .cost import BudgetStop
 from .evidence import merge_evidence
 from .inference import Inference
 from .planner import ExecutionPlan, SourceTask
@@ -31,7 +32,7 @@ async def run_worker(
         async with pool.session(factory, assigned) as client:
             try:
                 await collect(state, log, client)
-            except Failure as failure:
+            except (Failure, BudgetStop) as failure:
                 # Return through the stdio context normally to preserve the failure category.
                 return failure
 
@@ -48,6 +49,10 @@ async def run_worker(
     except asyncio.TimeoutError:
         worker.status, worker.error_category = "TIMED_OUT", "worker_timeout"
         worker.failure_reason = "Source collection timed out."
+    except BudgetStop as exc:
+        log.root.ledger.budget.stop_cause = exc.cause
+        worker.status, worker.error_category = "FAILED", exc.cause.lower()
+        worker.failure_reason = str(exc)
     except Failure as exc:
         worker.status, worker.error_category = "FAILED", exc.category
         worker.failure_reason = str(exc)
@@ -92,7 +97,7 @@ async def collect_sources(
         nonlocal active, peak
         for task, worker in pending:
             async with pool.slots:
-                if inference.remaining < 1 or monotonic() - log.started >= limits.deadline:
+                if log.ledger.budget.stop_cause or inference.remaining < 1 or monotonic() - log.started >= limits.deadline:
                     return
                 active += 1
                 peak = max(peak, active)

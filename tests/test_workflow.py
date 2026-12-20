@@ -59,7 +59,8 @@ async def test_partial_and_no_reassessment_without_progress(execute, model):
     result, error = await execute()
     assert error == "no_progress" and result["workflow_status"] == "PARTIAL"
     assert result["missing_requirements"] == ["Shipping"]
-    assert "Tea costs" in result["final_report"]
+    assert "Blue tea costs 12 dollars [1]" in result["final_report"]
+    assert "Tea costs 12 dollars." not in result["final_report"]
     assert "Shipping" in model.prompts[-1] and len(model.prompts) == 2
 
 

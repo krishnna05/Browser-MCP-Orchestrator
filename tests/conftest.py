@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from api.application import create_app
+from api.schemas import Settings
 from orchestration.config import ProviderConfig, WorkflowConfig
 from orchestration.graph import build_orchestrator_graph, stream_orchestrator_execution
 from orchestration.model_registry import Registry, RoutingPolicy
@@ -135,9 +136,15 @@ def provider():
 
 
 @pytest.fixture
-def app_factory(provider, model, browser):
+def app_factory(provider, model, browser, tmp_path):
     def build(**options):
+        settings = options.pop("settings", None) or Settings(persistence_mode="OFF")
+        overrides = {}
+        for field in ("database_path", "pricing_configuration_path"):
+            if field not in settings.model_fields_set:
+                overrides[field] = tmp_path / getattr(settings, field).name
         defaults = {
+            "settings": settings.model_copy(update=overrides),
             "provider_loader": lambda: provider,
             "registry_loader": lambda p: Registry(p, RoutingPolicy()),
             "model_factory": lambda: model,

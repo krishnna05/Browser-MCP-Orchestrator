@@ -52,6 +52,9 @@ class RoutingPolicy(BaseModel):
     profiles: tuple[ModelProfile, ...] = ()
     allow_cross_provider_fallback: bool = Field(False, strict=True)
     max_model_calls: int = Field(24, ge=1, le=100, strict=True)
+    max_verification_batches: int = Field(2, ge=0, le=2, strict=True)
+    verification_batch_size: int = Field(6, ge=1, le=12, strict=True)
+    independent_review: bool = Field(False, strict=True)
     scoring: ScoringRules = Field(default_factory=ScoringRules)
 
     @model_validator(mode="after")

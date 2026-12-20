@@ -80,6 +80,19 @@ th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); 
 td:first-child { text-transform: capitalize; color: var(--accent) }
 th { color: var(--soft) }
 td:last-child { min-width: 205px }
+#verification { overflow-wrap: anywhere }
+#verification-time, #verification-summary, #claims p { color: var(--soft); font-size: .88rem }
+#claims td { vertical-align: top }
+#claims td:first-child { min-width: 200px; color: var(--ink); text-transform: none }
+#claims td:nth-child(2) { min-width: 170px; color: var(--soft); font-weight: 600 }
+#claims details { margin: 0; padding: 0; border: 0 }
+#claims details + details { margin-top: 8px }
+#claims blockquote { margin: 8px 0; white-space: pre-wrap }
+#claims [data-state="SUPPORTED"] { color: #73e5a6 }
+#claims [data-state="PARTIALLY_SUPPORTED"], #claims [data-state="INSUFFICIENT_EVIDENCE"] { color: #ffcd77 }
+#claims [data-state="UNSUPPORTED"], #claims [data-state="CONTRADICTED"] { color: #ff929d }
+#claims [data-state="CONFLICTING"], #conflicts strong { color: #d2adff }
+#conflicts article { border-left: 3px solid var(--line); margin-top: 10px; padding-left: 14px }
 .usage { justify-content: space-between; margin-bottom: 0 }
 .usage dd { font-size: 1.14rem }
 .timeline { height: 328px; overflow: auto; margin-top: 15px }
@@ -122,3 +135,23 @@ summary { cursor: pointer; font-weight: 600; font-size: .92rem }
   .bar a { font-size: .8rem; white-space: nowrap }
   .brand span { display: block }
 }
+
+nav { display: flex; gap: 6px; padding-top: 20px; flex-wrap: wrap }
+nav button { font-size: .91rem; padding: 8px 14px; background: transparent; color: var(--soft); border-color: transparent }
+nav [aria-pressed="true"] { color: var(--accent); background: #122829; border-color: #21524f }
+#filters label { display: grid; gap: 5px; flex: 1 1 130px }
+#filters { align-items: end }
+#filters input { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; font: inherit; padding: 9px; min-width: 0; color-scheme: dark }
+#records td { min-width: 88px; font-size: .83rem }
+#records td:nth-child(2) { min-width: 145px }
+#records button { padding: 6px 10px }
+#records a { margin: 6px 6px 0 0 }
+#charts { display: grid; gap: 16px; margin: 20px 0; grid-template-columns: repeat(auto-fit,minmax(min(100%,330px),1fr)) }
+#charts label { display: block; margin-top: 14px; overflow-wrap: anywhere; font-size: .9rem; color: var(--soft) }
+#charts progress { display: block; margin-top: 5px; width: 100%; height: 10px; accent-color: var(--accent) }
+#totals div, #usage dl div { overflow-wrap: anywhere; min-width: 130px; flex: 1 }
+#totals { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 22px }
+#usage .usage { gap: 22px }
+#budget-note:not(:empty) { margin-top: 12px; color: #ffd497 }
+#run-detail button { margin-top: 18px; color: #ffadab }
+#run-detail pre { max-height: 420px; overflow: auto }

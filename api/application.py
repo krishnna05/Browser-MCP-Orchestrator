@@ -11,6 +11,7 @@ from orchestration.config import ProviderConfig, load_llm_config
 from orchestration.model_registry import load_registry
 
 from .dependencies import ApiError, Runtime
+from .history import router as history_router
 from .routes import STATIC, router
 from .schemas import ErrorResponse, Health, Settings
 
@@ -31,7 +32,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        runtime.closing = False
+        await runtime.startup()
         try:
             yield
         finally:
@@ -40,6 +41,7 @@ def create_app(
     app = FastAPI(title="Browser-MCP Orchestrator", version=Health().version, lifespan=lifespan)
     app.state.runtime = runtime
     app.include_router(router)
+    app.include_router(history_router)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.exception_handler(ApiError)

@@ -45,6 +45,16 @@ Desktop.ini
 .idea/
 
 README.md
+!/README.md
 
 # Generated documentation
 docs/
+
+# Local estimates, reports and SQLite sidecars
+/pricing.yaml
+/data/
+/exports/
+*.db
+*.db-*
+*.db.lock
+*.sqlite*

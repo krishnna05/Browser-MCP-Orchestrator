@@ -1,0 +1,13 @@
+# Fictional offline fixture only. No commercial price or real provider bounds.
+prices:
+  - provider: groq
+    model: dummy-model
+    currency: USD
+    input_price_per_million_tokens: 1.00
+    output_price_per_million_tokens: 2.00
+    effective_date: 2025-01-01
+    pricing_source: Fictional offline fixture
+    pricing_version: demo-1
+    enabled: true
+    hard_input_token_limit: 10000
+    output_limit_enforced: true

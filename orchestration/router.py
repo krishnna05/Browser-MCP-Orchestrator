@@ -59,7 +59,7 @@ class Router:
 
     def select(
         self, role: Role, remaining: int, *, fallback: bool = False,
-        strategy: Strategy | None = None, stronger_than: ModelProfile | None = None,
+        strategy: Strategy | None = None, stronger_than: ModelProfile | None = None, exclude: str | None = None,
     ) -> ModelProfile | None:
         if remaining <= 0:
             return None
@@ -84,7 +84,7 @@ class Router:
         failed = self.failed[role]
         candidates = (
             p for p in self.registry.profiles
-            if p.supports(role) and p.profile_id not in failed
+            if p.supports(role) and p.profile_id not in failed and p.profile_id != exclude
             and (p.fallback_eligible if fallback or failed else p.provider == self.registry.primary)
             and (not stronger_than or strength[p.reasoning] > strength[stronger_than.reasoning])
         )

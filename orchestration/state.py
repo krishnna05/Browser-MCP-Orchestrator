@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from typing_extensions import NotRequired, TypedDict
 
 from .complexity import Assessment
+from .cost import BudgetSummary, CostSummary, Invocation
 from .router import Mode, Strategy
 
 
@@ -31,9 +32,17 @@ class SupervisorDecision(BaseModel):
     instruction: Requirement
 
 
+ClaimType = Literal["FACTUAL", "NUMERICAL", "DATE", "COMPARATIVE", "ATTRIBUTED_STATEMENT", "INFERENCE"]
+ClaimStatus = Literal["SUPPORTED", "PARTIALLY_SUPPORTED", "UNSUPPORTED", "CONTRADICTED",
+                      "CONFLICTING", "INSUFFICIENT_EVIDENCE", "UNVERIFIED"]
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     requirement: Requirement
+    claim_text: Requirement | None = None
+    claim_type: ClaimType = "FACTUAL"
+    source_url: Requirement | None = None
     evidence_id: Requirement
     quote: Requirement
 
@@ -109,7 +118,92 @@ class ModelUsage(BaseModel):
     total_tokens: int | None = None
 
 
-class ExecutionResult(BaseModel):
+class Claim(BaseModel):
+    claim_id: str
+    claim_text: str
+    claim_type: ClaimType
+    requirement_ids: list[str]
+    proposed_evidence_ids: list[str]
+    verified_evidence_ids: list[str] = Field(default_factory=list)
+    supporting_quotes: list[str] = Field(default_factory=list)
+    verification_status: ClaimStatus = "UNVERIFIED"
+    verification_reason: str = "Review pending."
+    verification_method: str = "deterministic"
+    conflicting_claim_ids: list[str] = Field(default_factory=list)
+    source_count: int = 0
+    limitations: list[str] = Field(default_factory=list)
+
+
+class Citation(BaseModel):
+    number: int
+    evidence_id: str
+    source_url: str
+    domain: str
+    captured_at: str
+    title: str | None = None
+    author: str | None = None
+    publication_date: str | None = None
+    worker_id: str | None = None
+    task_id: str | None = None
+    quotes: list[str] = Field(default_factory=list)
+    supported_claims: int = 0
+    conflicting_claims: int = 0
+
+
+class Conflict(BaseModel):
+    conflict_id: str
+    subject: str
+    property: str
+    involved_claim_ids: list[str]
+    evidence_ids: list[str]
+    source_urls: list[str]
+    reported_values: list[str]
+    conflict_type: str
+    explanation: str
+    resolution_status: Literal["UNRESOLVED", "CONTEXT_DIFFERS"]
+
+
+class VerificationMetrics(BaseModel):
+    initial_draft_findings: int = 0
+    initial_invalid_citations: int = 0
+    published_findings: int = 0
+    total_claims: int = 0
+    supported_claims: int = 0
+    partially_supported_claims: int = 0
+    unsupported_claims: int = 0
+    contradicted_claims: int = 0
+    conflicting_claims: int = 0
+    insufficient_evidence_claims: int = 0
+    unverified_claims: int = 0
+    valid_citation_count: int = 0
+    invalid_citation_count: int = 0
+    unique_source_count: int = 0
+    required_source_count: int = 0
+    covered_source_count: int = 0
+    unresolved_conflicts: int = 0
+    verification_model_calls: int = 0
+    verification_duration_ms: float = 0
+    claim_support_rate: float | None = None
+    citation_validity_rate: float | None = None
+    source_coverage: float | None = None
+
+
+class Verification(BaseModel):
+    claim_requirements: dict[str, str] = Field(default_factory=dict)
+    claims: list[Claim] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    conflicts: list[Conflict] = Field(default_factory=list)
+    verification_summary: str = "No findings assessed."
+    verification_metrics: VerificationMetrics = Field(default_factory=VerificationMetrics)
+    verification_limitations: list[str] = Field(default_factory=list)
+
+
+class ExecutionResult(Verification):
+    cost_summary: CostSummary = Field(default_factory=CostSummary)
+    budget_summary: BudgetSummary = Field(default_factory=BudgetSummary)
+    invocations: list[Invocation] = Field(default_factory=list)
+    persistence_status: Literal["OFF", "RECORDED", "FAILED"] = "OFF"
+    history_available: bool = False
     execution_type: ExecutionType = "SEQUENTIAL"
     parallelism_reason: str = ""
     planned_task_count: int = 0

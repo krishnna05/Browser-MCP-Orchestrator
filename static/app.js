@@ -185,19 +185,89 @@ function showList(id, values, links = false) {
   for (const value of values.length ? values : ["None"]) {
     const item = document.createElement("li");
     item.textContent = value;
-    if (links && /^https?:\/\//i.test(value)) {
-      const link = document.createElement("a");
-      link.href = value;
-      link.textContent = value;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      item.replaceChildren(link);
-    }
+    const link = links && sourceLink(value);
+    if (link) item.replaceChildren(link);
     list.append(item);
   }
 }
 
+function element(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+
+function sourceLink(value) {
+  try {
+    const url = new URL(value);
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+      const link = element("a", value);
+      link.href = value;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      return link;
+    }
+  } catch {
+    // Invalid source references stay inert.
+  }
+  return null;
+}
+
+function showVerification(result) {
+  const m = result.verification_metrics;
+  if (!m) return;
+  const refs = new Map(result.citations.map(c => [c.evidence_id, c]));
+  byId("verification").hidden = false;
+  byId("verification-summary").textContent = result.verification_summary;
+  byId("verification-time").textContent = m.verification_duration_ms + " ms";
+  const badges = [
+    m.supported_claims + " / " + m.total_claims + " supported",
+    m.unverified_claims + " unverified",
+    m.conflicting_claims + " conflicting",
+    m.covered_source_count + " / " + m.required_source_count + " sources covered",
+    "Valid citations · " + (m.citation_validity_rate == null ? "N/A" :
+      (100 * m.citation_validity_rate).toFixed(1) + "%"),
+  ];
+  byId("verification-counts").replaceChildren(...badges.map(text => element("span", text)));
+  for (const claim of result.claims) {
+    const row = document.createElement("tr");
+    const name = element("td", claim.claim_text);
+    name.append(element("p", claim.claim_id + " · " + claim.claim_type.replaceAll("_", " ")));
+    const status = element("td", claim.verification_status.replaceAll("_", " "));
+    status.dataset.state = claim.verification_status;
+    const evidence = document.createElement("td");
+    evidence.append(element("p", claim.verification_reason));
+    for (const key of claim.proposed_evidence_ids) {
+      const ref = refs.get(key);
+      if (!ref || !claim.supporting_quotes.length) continue;
+      const details = document.createElement("details");
+      details.append(element("summary", "[" + ref.number + "] " + ref.domain));
+      const link = sourceLink(ref.source_url);
+      if (link) details.append(link);
+      details.append(element("p", [ref.title, ref.worker_id, ref.task_id, ref.captured_at].filter(Boolean).join(" · ")));
+      for (const quote of claim.supporting_quotes) details.append(element("blockquote", quote));
+      evidence.append(details);
+    }
+    row.append(name, status, element("td", claim.source_count), evidence);
+    byId("claims").append(row);
+  }
+  byId("conflict-panel").hidden = !result.conflicts.length;
+  for (const conflict of result.conflicts) {
+    const card = document.createElement("article");
+    card.append(element("strong", conflict.resolution_status.replaceAll("_", " ") + " · " + conflict.property),
+      element("p", conflict.explanation));
+    conflict.reported_values.forEach((value, index) => {
+      const link = sourceLink(conflict.source_urls[index]);
+      card.append(element("p", value));
+      if (link) card.append(link);
+    });
+    byId("conflicts").append(card);
+  }
+  showList("limitations", result.verification_limitations);
+}
+
 function showResult(result) {
+  showVerification(result);
   setStatus(result.workflow_status);
   if (result.worker_results?.length) {
     for (const item of result.worker_results) {
@@ -212,6 +282,34 @@ function showResult(result) {
   byId("models").textContent = result.model_call_count;
   byId("tools").textContent = result.tool_call_count;
   byId("evidence").textContent = result.evidence.length;
+  showUsage(result);
+  byId("report").textContent = result.final_report;
+  byId("reason").textContent = result.termination_reason;
+  showList("missing", result.missing_requirements);
+  showList("sources", [...new Set(result.evidence.map(e => e.source_url).filter(Boolean))], true);
+  byId("details").hidden = false;
+}
+
+function usd(value) {
+  return value == null ? "Unknown" : "$" + value;
+}
+
+function estimate(cost) {
+  if (!cost || cost.cost_status === "UNKNOWN") return "UNKNOWN";
+  if (cost.cost_status === "NOT_APPLICABLE") return "No calls";
+  return usd(cost.known_cost_subtotal_usd) + " · " + cost.cost_status;
+}
+
+function showUsage(result) {
+  const budget = result.budget_summary;
+  if (budget) {
+    byId("remaining").textContent = budget.mode === "OFF" ? "Off" : budget.mode + " · " + usd(budget.remaining_usd);
+    byId("calls-left").textContent = budget.remaining_model_calls + " / " + budget.max_model_calls;
+    byId("budget-note").textContent = [...budget.warnings, budget.stop_cause,
+      result.persistence_status === "FAILED" ? "Local recording failed." : ""].filter(Boolean).join(" ");
+  }
+  byId("cost").textContent = estimate(result.cost_summary);
+  byId("review-time").textContent = ms(result.verification_metrics?.verification_duration_ms);
   if (result.model_usage) {
     const usage = result.model_usage;
     byId("usage").hidden = false;
@@ -221,11 +319,6 @@ function showResult(result) {
     byId("fallbacks").textContent = usage.fallback_attempts;
     byId("escalations").textContent = usage.escalation_count;
   }
-  byId("report").textContent = result.final_report;
-  byId("reason").textContent = result.termination_reason;
-  showList("missing", result.missing_requirements);
-  showList("sources", [...new Set(result.evidence.map(e => e.source_url).filter(Boolean))], true);
-  byId("details").hidden = false;
 }
 
 async function consume(stream, onEvent) {
@@ -261,6 +354,8 @@ async function execute(event) {
   if (controller || !ready || !input.value.trim()) return;
   invalidatePlan();
   byId("usage").hidden = true;
+  byId("verification").hidden = true;
+  for (const id of ["claims", "conflicts", "limitations", "verification-counts"]) byId(id).replaceChildren();
   controller = new AbortController();
   updateControls();
   setStatus("RUNNING");
@@ -299,6 +394,11 @@ async function execute(event) {
       }
       appendStep(byId("history"), event);
       collectionEvent(event);
+      if (event.event_type === "cost_updated") showUsage(event.details);
+      if (event.event_type === "budget_initialized") {
+        showUsage({budget_summary: event.details, model_usage: {duration_ms: 0, fallback_attempts: 0, escalation_count: 0}});
+      }
+      if (event.event_type === "verification_completed") byId("review-time").textContent = ms(event.duration_ms);
       if (event.event_type === "complexity_assessed") showPolicy(event.details, "Pending", false);
       if (["strategy_selected", "strategy_escalated"].includes(event.event_type)) {
         byId("strategy").textContent = event.details.strategy;
@@ -331,6 +431,11 @@ async function configure() {
     if (!response.ok) throw new Error();
     const config = await response.json();
     ready = config.ready;
+    if (config.pricing_invalid) byId("pricing-note").textContent = "Pricing file invalid. Estimates unavailable.";
+    else if (!config.pricing_available) byId("pricing-note").textContent = "No rates configured for active models.";
+    byId("privacy").textContent = config.persistence_enabled ?
+      config.persistence_mode + " · up to " + config.retention_days + " days / " + config.max_records + " runs" :
+      "History disabled";
     input.maxLength = config.max_objective_length;
     byId("provider").dataset.ready = String(ready);
     byId("provider").textContent = (config.provider || "Provider").toUpperCase() +
@@ -358,3 +463,178 @@ examples.forEach(button => button.addEventListener("click", () => {
 byId("workflow").addEventListener("submit", execute);
 byId("stop").addEventListener("click", () => controller?.abort());
 configure();
+
+function ms(value) {
+  return value == null ? "—" : Math.round(value) + " ms";
+}
+
+async function request(path, options = {}) {
+  const response = await fetch("/api/v1/" + path, {cache: "no-store", ...options});
+  if (response.status === 204) return;
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || "Request failed.");
+  return data;
+}
+
+for (const view of ["workspace", "archive", "analytics"]) {
+  byId("open-" + view).addEventListener("click", () => {
+    for (const name of ["workspace", "archive", "analytics"]) {
+      byId(name).hidden = view !== name;
+      byId("open-" + name).ariaPressed = String(view === name);
+    }
+    if (view === "archive") return loadPage(1);
+    if (view === "analytics") return analytics();
+  });
+}
+
+let page = 1;
+let historyRequest = 0;
+const detail = byId("run-detail");
+
+async function loadPage(number) {
+  const current = ++historyRequest;
+  const query = new URLSearchParams({page: number, page_size: 10});
+  for (const [field, id] of Object.entries({workflow_status: "status", strategy: "strategy", execution_type: "type",
+    model: "model", start_date: "start", end_date: "end"})) {
+    const value = byId("filter-" + id).value.trim();
+    if (value) query.set(field, value);
+  }
+  const note = byId("archive-note");
+  note.textContent = "Loading history…";
+  byId("records").replaceChildren();
+  byId("runs-table").hidden = detail.hidden = true;
+  byId("previous").disabled = byId("next").disabled = true;
+  try {
+    const data = await request("history?" + query);
+    if (current !== historyRequest) return;
+    page = data.page;
+    note.textContent = data.total ? data.total + " executions · page " + page : "No recorded executions match these filters.";
+    byId("previous").disabled = page <= 1;
+    byId("next").disabled = page * data.page_size >= data.total;
+    byId("runs-table").hidden = !data.items.length;
+    for (const item of data.items) {
+      const row = document.createElement("tr");
+      const id = element("td", item.execution_id);
+      if (item.preview) id.append(element("p", item.preview));
+      const actions = document.createElement("td");
+      const button = element("button", "Details");
+      button.addEventListener("click", () => inspectRun(item.execution_id));
+      actions.append(button);
+      if (item.report_available) {
+        for (const format of ["json", "markdown"]) {
+          const link = element("a", format === "json" ? "JSON" : "MD");
+          link.href = "/api/v1/history/" + encodeURIComponent(item.execution_id) + "/export?format=" + format;
+          actions.append(link);
+        }
+      }
+      row.append(element("td", item.started_at.slice(0, 19).replace("T", " ")), id,
+        ...[item.workflow_status || item.lifecycle, item.strategy, item.execution_type, ms(item.duration_ms),
+          estimate(item.cost_summary), item.source_count].map(value => element("td", value ?? "—")), actions);
+      byId("records").append(row);
+    }
+  } catch (error) {
+    if (current === historyRequest) note.textContent = error.message;
+  }
+}
+
+async function inspectRun(id) {
+  const current = ++historyRequest;
+  const path = "history/" + encodeURIComponent(id);
+  detail.hidden = false;
+  detail.replaceChildren(element("p", "Loading details…"));
+  try {
+    const [item, usage] = await Promise.all([request(path), request(path + "/usage")]);
+    if (current !== historyRequest) return;
+    const {report, ...metrics} = item;
+    detail.replaceChildren(element("h3", (item.workflow_status || item.lifecycle) + " · " + id),
+      element("pre", report || "No report stored. Report viewing requires FULL mode."),
+      element("h4", "Execution metrics and model usage"), element("pre", JSON.stringify({...metrics, ...usage}, null, 2)));
+    if (!["STARTED", "RUNNING"].includes(item.lifecycle)) {
+      const remove = element("button", "Delete this execution");
+      remove.addEventListener("click", async () => {
+        if (!confirm("Permanently delete execution " + id + " and its recorded usage?")) return;
+        try {
+          await request(path, {method: "DELETE", headers: {"X-Confirm-Execution-ID": id}});
+          await loadPage(page);
+        } catch (error) {
+          detail.append(element("p", error.message));
+        }
+      });
+      detail.append(remove);
+    }
+    detail.scrollIntoView?.({block: "nearest"});
+  } catch (error) {
+    if (current === historyRequest) detail.replaceChildren(element("p", error.message));
+  }
+}
+
+byId("filters").addEventListener("submit", event => { event.preventDefault(); return loadPage(1); });
+byId("previous").addEventListener("click", () => loadPage(page - 1));
+byId("next").addEventListener("click", () => loadPage(page + 1));
+
+function chart(title, rows, format = String) {
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  panel.append(element("h3", title));
+  const max = Math.max(0, ...rows.map(row => Number(row[1])));
+  if (!rows.length) panel.append(element("p", "No measurements available."));
+  for (const [label, value] of rows) {
+    const line = element("label", label + " · " + (value == null ? "Unknown" : format(value)));
+    if (value != null) {
+      const bar = document.createElement("progress");
+      bar.max = max || 1;
+      bar.value = Number(value);
+      line.append(bar);
+    }
+    panel.append(line);
+  }
+  byId("charts").append(panel);
+}
+
+async function analytics() {
+  const totals = byId("totals");
+  const note = byId("analytics-note");
+  byId("refresh").disabled = true;
+  totals.hidden = true;
+  totals.replaceChildren();
+  byId("charts").replaceChildren();
+  note.textContent = "Loading measurements…";
+  try {
+    const [overview, models, agents, groups, trends] = await Promise.all(
+      ["overview", "models", "agents", "strategies", "trends"].map(name => request("analytics/" + name)));
+    if (!overview.total_executions) {
+      note.textContent = "No history yet. Recorded runs will appear here.";
+      return;
+    }
+    const v = overview.verification;
+    note.textContent = "Success uses all starts, including cancellations. " + overview.duration_samples +
+      " timed runs. Estimates include known portions only. " + overview.unknown_cost_executions + " unknown and " +
+      overview.partial_cost_executions + " partial. Observed differences depend on workload.";
+    const percent = n => n == null ? "—" : (n * 100).toFixed(1) + "%";
+    const cards = {"Executions": overview.total_executions, "Success rate": percent(overview.completion_rate),
+      "Median": ms(overview.median_duration_ms), "P95": ms(overview.p95_duration_ms),
+      "Known estimates": usd(overview.known_cost_subtotal_usd), "Measured tokens": overview.known_total_tokens ?? "Unknown",
+      "Models": models.length, "Supported claims": v.supported_claims + " / " + v.total_claims,
+      "Review calls": v.model_calls, "Review share of known cost": percent(v.known_spending_share)};
+    for (const [name, value] of Object.entries(cards)) {
+      const card = document.createElement("div");
+      card.append(element("dt", name), element("dd", value));
+      totals.append(card);
+    }
+    totals.hidden = false;
+    const label = m => m.provider + " / " + m.model;
+    models.sort((a, b) => b.invocation_count - a.invocation_count);
+    chart("Executions by UTC day", trends.map(r => [r.label, r.total_executions]));
+    chart("Calls by model", models.map(m => [label(m), m.invocation_count]));
+    chart("Known cost by model", models.map(m => [label(m), m.known_cost_subtotal_usd]), usd);
+    chart("Mean execution duration", groups.map(g => [g.label + " (" + g.duration_samples + ")", g.average_duration_ms]), ms);
+    chart("Workflow outcomes", [...Object.entries(overview.outcomes), ["Cancelled", overview.cancelled_executions],
+      ["Interrupted", overview.interrupted_executions], ["Active", overview.active_executions]]);
+    chart("Model time by role", agents.map(a => [a.role + " (" + a.invocation_count + " calls)", a.duration_ms]), ms);
+  } catch (error) {
+    note.textContent = error.message;
+  } finally {
+    byId("refresh").disabled = false;
+  }
+}
+byId("refresh").addEventListener("click", analytics);

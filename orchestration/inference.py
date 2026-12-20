@@ -4,6 +4,8 @@ from contextlib import AsyncExitStack
 from typing import Any, Callable
 
 from .config import WorkflowConfig, model_session
+from .cost import BudgetStop
+from .state import utc_now
 from .model_registry import ModelProfile, Role
 from .recovery import Failure, attempt, backoff
 from .router import STRATEGIES, Router
@@ -18,6 +20,10 @@ def reported_tokens(response: Any) -> dict[str, int | None]:
                          ("total_tokens", "total_tokens")):
         value = usage.get(field, usage.get(alias))
         counts[field] = value if type(value) is int and value >= 0 else None
+    detail = usage.get("input_token_details") or usage.get("prompt_tokens_details")
+    detail = detail or (metadata.get("token_usage") or {}).get("prompt_tokens_details") or {}
+    cached = detail.get("cache_read", detail.get("cached_tokens")) if isinstance(detail, dict) else None
+    counts["cached_tokens"] = cached if type(cached) is int and cached >= 0 else None
     return counts
 
 
@@ -29,6 +35,8 @@ class Inference:
         self.router, self.limits, self.log, self.stack = router, limits, log, stack
         self.borrowed, self.factory = model, profile_factory
         self.clients: dict[str, Any] = {}
+        self.ledger = log.root.ledger
+        self.ledger.budget.max_model_calls = router.registry.policy.max_model_calls
 
     def for_worker(self, log: Telemetry) -> "Inference":
         router = self.router.fork()
@@ -49,7 +57,9 @@ class Inference:
                 client = self.borrowed
             else:
                 settings = self.router.registry.settings_for(profile)
-                client = await self.stack.enter_async_context(model_session(settings))
+                limit = self.ledger.policy.max_output_tokens_per_call
+                session = model_session(settings, output_limit=limit) if limit else model_session(settings)
+                client = await self.stack.enter_async_context(session)
             self.clients[profile.profile_id] = client
         return self.clients[profile.profile_id]
 
@@ -85,33 +95,43 @@ class Inference:
 
     async def invoke(
         self, role: Role, bind: Callable, messages: Callable, validate: Callable,
+        *, verification: bool = False,
     ) -> Any:
         router = self.router
         if self.remaining <= 0:
             raise Failure("model_budget", "Model call limit reached.")
         profile = router.select(role, self.remaining)
+        if verification and router.registry.policy.independent_review:
+            previous_id = next((s["details"]["profile_id"] for s in reversed(self.log.steps)
+                                if s["event_type"] == "model" and not s["details"].get("verification")), None)
+            alternate = router.select(role, self.remaining, exclude=previous_id)
+            if alternate and alternate.provider == router.registry.primary:
+                profile = alternate
         if not profile:
             raise Failure("configuration", f"No compatible primary model for {role}.")
         previous, trigger, index = None, None, 0
         while True:
+            if self.ledger.budget.stop_cause:
+                raise BudgetStop(self.ledger.budget.stop_cause, "Further model calls blocked by budget.")
+            if self.ledger.budget.mode == "STRICT":
+                self.ledger.bound(self.ledger.prices.lookup(profile.provider, profile.model))
             client = await self.client(profile)
             if self.remaining <= 0:
                 raise Failure("model_budget", "Model call limit reached.")
             route = router.decision(role, profile, bool(router.failed[role]), self.remaining)
             details = route.model_dump()
-            if index:
-                self.log.count("retries")
-                self.log.record("retry", role, "model", "retrying", "Retrying the model decision.")
-            if previous:
-                self.log.record(
-                    "model_fallback", role, "fallback", "running", f"Switching to {profile.model}.",
-                    details={**details, "previous_profile": previous.profile_id, "trigger": trigger},
-                )
-            self.log.record("model_selected", role, "select", "running",
-                            f"{profile.provider} / {profile.model}. {route.routing_reason}", details=details)
+            if verification:
+                details["verification"] = True
             try:
                 try:
-                    bound = bind(client, profile)
+                    selected = client
+                    if self.factory or self.borrowed is not None:
+                        limit = self.ledger.policy.max_output_tokens_per_call
+                        if limit and hasattr(client, "with_output_limit"):
+                            selected = client.with_output_limit(limit)
+                        elif self.ledger.budget.mode == "STRICT":
+                            raise BudgetStop("TOKEN_LIMIT", "Injected model cannot enforce the output limit.")
+                    bound = bind(selected, profile)
                 except (NotImplementedError, AttributeError):
                     raise Failure("incompatible_model", "Model cannot bind the required capability.") from None
                 prompt = messages()
@@ -130,12 +150,33 @@ class Inference:
                         details.update(reported_tokens(response))
                     return validate(response)
 
+                protect = None
+                if self.ledger.budget.mode == "STRICT" and (self.log.worker or role != "evaluator"):
+                    final = router.select("evaluator", 1)
+                    if final:
+                        protect = (final.provider, final.model)
+                key = self.ledger.reserve(profile.provider, profile.model, protect=protect)
+                if index:
+                    self.log.count("retries")
+                    self.log.record("retry", role, "model", "retrying", "Retrying the model decision.")
+                if previous:
+                    self.log.record(
+                        "model_fallback", role, "fallback", "running", f"Switching to {profile.model}.",
+                        details={**details, "previous_profile": previous.profile_id, "trigger": trigger},
+                    )
+                self.log.record("model_selected", role, "select", "running",
+                                f"{profile.provider} / {profile.model}. {route.routing_reason}", details=details)
                 self.log.record("model_call_started", role, "invoke", "running",
                                 f"Requesting {profile.model}.", details=details)
-                return await attempt(
-                    call, kind="model", node=role, action=f"{role} decision", limits=self.limits,
-                    log=self.log, provider=profile.provider, allow_retry=False, details=details,
-                )
+                details.update(invocation_id=key, started_at=utc_now(), retry=bool(index),
+                               fallback_category=trigger if previous else None)
+                try:
+                    return await attempt(
+                        call, kind="model", node=role, action=f"{role} decision", limits=self.limits,
+                        log=self.log, provider=profile.provider, allow_retry=False, details=details,
+                    )
+                finally:
+                    await self.log.root.checkpoint(key)
             except Failure as failure:
                 trigger = failure.category
                 if not failure.recoverable and trigger not in {
