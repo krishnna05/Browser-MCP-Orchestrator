@@ -92,7 +92,13 @@ def html_text(url, html):
                  *list(soup.stripped_strings)[:200]]
     else:
         lines = list((soup.body or soup).stripped_strings)
-    return "HTML capture\n" + "\n".join(lines)
+    header = "HTML capture"
+    titles = soup.select("head > title")
+    if url not in support.PAGES + interview.PAGES and len(titles) == 1 and titles[0].string:
+        title = " ".join(titles[0].string.split())
+        if 0 < len(title) <= 240:
+            header += " | Document title: " + title
+    return header + "\n" + "\n".join(lines)
 
 
 async def render(url, html):
@@ -109,8 +115,11 @@ async def render(url, html):
                     doc = Path(d) / "page.json"
                     doc.write_text(json.dumps(dict(url=url, html=html)), encoding="utf8")
                     base = browser_parameters()
+                    # MCP's chromium channel expects the full browser by default.
+                    shell = next(Path("/opt/browsers").glob("chromium_headless_shell-*/**/chrome-headless-shell"), None)
+                    executable = ["--executable-path", str(shell)] if shell else []
                     params = StdioServerParameters(command=base.command, env={"PUBLIC_DOCUMENT": str(doc)},
-                        args=[*base.args, "--block-service-workers", "--init-page", str(Path("capture.ts").resolve())])
+                        args=[*base.args, *executable, "--block-service-workers", "--init-page", str(Path("capture.ts").resolve())])
                     async with asyncio.timeout(16), browser_session(params) as mcp:
                         await mcp.list_tools()
                         page = await _observe(mcp, "browser_navigate", {"url": url}, "")
@@ -120,10 +129,10 @@ async def render(url, html):
                         if (snap.source_url == url and len(snap.text) < 50000 and
                                 'is currently ' in snap.text and 'UTC/GMT' in snap.text):
                             return snap.text
-            except Exception:
+            except Exception as exc:
                 # Containers may disallow Chromium's sandbox. Never turn it off.
                 _sandbox_available = False
-                print("Sandboxed capture unavailable. Using HTML capture.", flush=True)
+                print(f"Sandboxed capture unavailable ({type(exc).__name__}). Using HTML capture.", flush=True)
     return await asyncio.to_thread(html_text, url, html)
 
 

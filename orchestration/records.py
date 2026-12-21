@@ -58,6 +58,37 @@ def quotations(text: str):
         yield quote[2], attribution[1]
 
 
+def document_title(state: AgentState) -> Verification | None:
+    """Cite only title metadata prepended by the HTML reader, never body text."""
+    objective = " ".join(state["objective"].split())
+    if not re.fullmatch(r"(?:show|get|extract|find|give me|what is) (?:the )?"
+                        r"(?:title(?: of the page)?|page title) (?:at|on|from|of) https://\S+", objective, re.I):
+        return None
+    if len(state["evidence"]) != 1 or "collection" in state:
+        return None
+    item = state["evidence"][0]
+    if (item["metadata"].get("truncated") or not confirmed(item, state["execution_id"])
+            or item["source_url"] != state["current_url"] or list(target_urls(objective)) != [item["source_url"]]):
+        return None
+    match = re.match(r"HTML capture \| Document title: ([^\n]{1,240})(?:\n|$)", item["content"])
+    if not match or _UNSAFE.search(match[1]) or not original_quote(item["content"], match[1]):
+        return None
+    title, key = match[1], item["evidence_id"]
+    report = Verification()
+    report.claim_requirements["R1"] = "Page title"
+    report.claims.append(Claim(
+        claim_id="C1", claim_text=f"Page title: {title}", claim_type="ATTRIBUTED_STATEMENT",
+        requirement_ids=["R1"], source_count=1, proposed_evidence_ids=[key], verified_evidence_ids=[key],
+        supporting_quotes=[title], verification_status="SUPPORTED",
+        verification_reason="Matched the document title in the captured page header.",
+    ))
+    report.citations.append(citation(item, 1, [title]))
+    metrics = report.verification_metrics
+    metrics.required_source_count = metrics.unique_source_count = 1
+    metrics.initial_draft_findings = metrics.valid_citation_count = 1
+    return report
+
+
 def ordered_records(state: AgentState, assessment: Assessment) -> Verification | None:
     count = assessment.requested_records
     if not count or count > 32 or len(state["evidence"]) != 1 or "collection" in state:

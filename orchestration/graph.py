@@ -23,7 +23,7 @@ from .inference import Inference
 from .model_registry import ModelProfile, Registry, RoutingPolicy, load_registry
 from .parallel import collect_sources
 from .planner import equivalent_key, plan_execution
-from .records import ordered_records, package_records, package_targets
+from .records import document_title, ordered_records, package_records, package_targets
 from .recovery import Failure, attempt
 from .requirements import map_requirements, request_parts
 from .router import Mode, Router
@@ -344,7 +344,7 @@ async def evaluator_node(state: AgentState, runtime: Runtime) -> AgentState:
                     status=WorkflowStatus.SUCCESS)
     packages = package_targets(state["objective"])
     direct = (package_records(state, packages) if packages
-              else ordered_records(state, runtime.inference.router.complexity))
+              else document_title(state) or ordered_records(state, runtime.inference.router.complexity))
     if direct is not None:
         log.verification = direct
         log.record("decision", "evaluator", "extract", "running",

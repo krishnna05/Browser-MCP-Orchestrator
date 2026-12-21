@@ -10,6 +10,16 @@ Imagine you're buying a gift. Paste links to two stores' return policies and ask
 
 Both stores might give you 30 days, but one might count from the day you pay and the other from delivery.
 
+## [Try the live demo](https://browser-mcp-orchestrator.onrender.com/)
+
+Choose **Global interview planner** or **Support routing**, then select **Execute workflow**. Both examples use shared Groq quota. The free server can take about a minute to wake up. It handles one run at a time.
+
+For custom research, use your own Groq key and one to four direct public HTTPS links. The hosted reader skips scripts and rejects redirects, query strings and pages over 2 MB. It can read HTML when sandboxed Chromium is unavailable. Run locally for the standard Playwright MCP workflow.
+
+Export reports before leaving. Each browser session has a separate history of up to 25 runs. History expires after about an hour of inactivity and clears when the server sleeps or restarts. Benchmarks use offline simulations.
+
+This branch uses the Dockerfile and hosted.py on Render Free. Store GROQ_API_KEY in Render's environment settings. Deployment is manual from the render-free branch. The setup instructions below describe local use.
+
 ## See it in action
 
 These screenshots show real runs with made-up scenarios. You can explore both examples here without installing anything.
