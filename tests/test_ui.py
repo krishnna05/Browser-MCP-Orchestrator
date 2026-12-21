@@ -8,7 +8,8 @@ import pytest
 async def test_static_assets_and_local_interface(client):
     index = await client.get("/")
     assert index.status_code == 200 and "Browser-MCP" in index.text
-    assert "Orchestrator" in index.text and 'href="/docs"' in index.text
+    assert "Orchestrator" in index.text
+    assert 'href="/docs"' not in index.text and "API docs" not in index.text
     assert "default-src 'self'" in index.text and "https://cdn" not in index.text
     for path in ("/static/app.js", "/static/styles.css"):
         asset = await client.get(path)

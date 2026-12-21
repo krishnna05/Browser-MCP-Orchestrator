@@ -52,6 +52,26 @@ def report_sections(report: Verification) -> list[str]:
         return " ".join(f"[{numbers[key]}]" for key in ids if key in numbers)
 
     sections = [report.verification_summary]
+    schedule = report.interview_brief
+    if schedule:
+        sections.append(f"{schedule.day} · {schedule.overlap_minutes} minutes of shared office hours.")
+        for option in schedule.options:
+            sections.append(f"{option.plan_id.title()} · London {option.london_first} with Bengaluru "
+                            f"({option.bengaluru} local), London {option.london_second} with New York "
+                            f"({option.new_york} local). Break of {option.gap_minutes} minutes.")
+        if schedule.choice:
+            sections.extend([f"Groq recommends {schedule.choice.plan_id}. {schedule.choice.rationale}",
+                             "Draft invitation · Nothing sent or booked", schedule.draft])
+    brief = report.support_brief
+    if brief:
+        sections.append(f"Support pilot estimates for 100,000 tickets/month. Cap USD {brief.spending_cap} after reserve.")
+        for row in brief.options:
+            label = "eligible" if row.eligible else "over cap"
+            sections.append(f"120B queues: {row.queues} ({row.large_percent}%). USD {row.monthly_usd}/month, {label}.")
+        if brief.proposal:
+            selected = next(row for row in brief.options if row.plan_id == brief.proposal.plan_id)
+            sections.extend([f"Groq proposal for 120B: {selected.queues}. {brief.proposal.rationale}",
+                             f"Proposed quality test: {brief.proposal.quality_gate}"])
     groups = {}
     for claim in report.claims:
         if claim.verification_status == "SUPPORTED":

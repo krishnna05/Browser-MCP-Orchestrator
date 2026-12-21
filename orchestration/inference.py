@@ -14,14 +14,17 @@ from .telemetry import Telemetry, elapsed_ms
 
 def reported_tokens(response: Any) -> dict[str, int | None]:
     metadata = getattr(response, "response_metadata", None) or {}
-    usage = getattr(response, "usage_metadata", None) or metadata.get("token_usage") or {}
+    # Some adapters zero-fill missing fields in normalized usage.
+    usage = metadata.get("token_usage") if "token_usage" in metadata else getattr(response, "usage_metadata", None)
+    usage = usage if isinstance(usage, dict) else {}
     counts = {}
     for field, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
                          ("total_tokens", "total_tokens")):
         value = usage.get(field, usage.get(alias))
         counts[field] = value if type(value) is int and value >= 0 else None
-    detail = usage.get("input_token_details") or usage.get("prompt_tokens_details")
-    detail = detail or (metadata.get("token_usage") or {}).get("prompt_tokens_details") or {}
+    normalized = getattr(response, "usage_metadata", None) or {}
+    detail = (normalized.get("input_token_details") or usage.get("input_token_details")
+              or usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {})
     cached = detail.get("cache_read", detail.get("cached_tokens")) if isinstance(detail, dict) else None
     counts["cached_tokens"] = cached if type(cached) is int and cached >= 0 else None
     return counts
@@ -110,7 +113,12 @@ class Inference:
         if not profile:
             raise Failure("configuration", f"No compatible primary model for {role}.")
         previous, trigger, index = None, None, 0
+        limited_profiles = set()
         while True:
+            if self.limits.require_complete_usage and any(
+                call.cost_status != "KNOWN" for call in self.ledger.calls.values()
+            ):
+                raise BudgetStop("ACCOUNTING_INCOMPLETE", "Incomplete provider accounting. Further calls blocked.")
             if self.ledger.budget.stop_cause:
                 raise BudgetStop(self.ledger.budget.stop_cause, "Further model calls blocked by budget.")
             if self.ledger.budget.mode == "STRICT":
@@ -141,14 +149,26 @@ class Inference:
                         response = await bound.ainvoke(prompt)
                     except NotImplementedError:
                         raise Failure("incompatible_model", "Required model capability unavailable.") from None
-                    if isinstance(response, dict) and "raw" in response and "parsed" in response:
-                        details.update(reported_tokens(response["raw"]))
+                    structured = isinstance(response, dict) and "raw" in response and "parsed" in response
+                    raw = response["raw"] if structured else response
+                    details.update(reported_tokens(raw))
+                    meta = getattr(raw, "response_metadata", None) or {}
+                    extra = getattr(raw, "additional_kwargs", None) or {}
+                    if meta.get("finish_reason") == "length":
+                        details["parse_status"] = "truncated"
+                        raise Failure("malformed_response", "Model output reached its token limit.")
+                    if extra.get("refusal") or meta.get("finish_reason") == "content_filter":
+                        details["parse_status"] = "refused"
+                        raise Failure("model_refusal", "Provider declined the request.")
+                    details["parse_status"] = "invalid"
+                    if structured:
                         if response.get("parsing_error") or response["parsed"] is None:
                             raise Failure("malformed_response", "Invalid structured response.", True)
                         response = response["parsed"]
-                    else:
-                        details.update(reported_tokens(response))
-                    return validate(response)
+                        details["parse_status"] = "parsed"
+                    value = validate(response)
+                    details["parse_status"] = "valid"
+                    return value
 
                 protect = None
                 if self.ledger.budget.mode == "STRICT" and (self.log.worker or role != "evaluator"):
@@ -169,6 +189,7 @@ class Inference:
                 self.log.record("model_call_started", role, "invoke", "running",
                                 f"Requesting {profile.model}.", details=details)
                 details.update(invocation_id=key, started_at=utc_now(), retry=bool(index),
+                               retry_index=index, parse_status="no_response",
                                fallback_category=trigger if previous else None)
                 try:
                     return await attempt(
@@ -190,7 +211,11 @@ class Inference:
                 alternative = self.alternative(role, profile, failure)
                 if not alternative and not failure.recoverable:
                     raise
+                if trigger == "rate_limit":
+                    if profile.profile_id in limited_profiles and not alternative:
+                        raise
+                    limited_profiles.add(profile.profile_id)
                 previous = profile if alternative else None
                 profile = alternative or profile
-                await backoff(self.limits, index)
+                await backoff(self.limits, index, failure, self.log.root.started)
                 index += 1

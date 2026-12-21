@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import unquote, urlsplit
 
-import asyncio
 import jsonschema
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -21,11 +20,16 @@ from .state import AgentState
 from .telemetry import Telemetry, redact
 
 
+LOCAL_MCP = "node_modules/@playwright/mcp/cli.js"
+
+
 def browser_parameters() -> StdioServerParameters:
     try:
         config = read_yaml(Path("mcp_agent.config.yaml"))
         server = config["mcp"]["servers"]["playwright"]
         params = StdioServerParameters(command=server["command"], args=server["args"])
+        if params.args[:1] == [LOCAL_MCP] and not Path(LOCAL_MCP).is_file():
+            raise ConfigurationError("Install the pinned Playwright MCP with npm ci.")
         if any(arg.startswith("@playwright/mcp") for arg in params.args) and "--isolated" not in params.args:
             params.args.append("--isolated")
         return params
@@ -36,9 +40,12 @@ def browser_parameters() -> StdioServerParameters:
 def isolated_launch(params: StdioServerParameters) -> bool:
     """Only trust a known stdio launcher without profile or remote browser overrides."""
     args = list(params.args)
+    launcher = Path(params.command).name.lower()
+    if launcher in {"node", "node.exe"}:
+        return args == [LOCAL_MCP, "--browser", "chromium", "--headless", "--sandbox", "--isolated"]
     if args and args[0] in ("-y", "--yes"):
         args.pop(0)
-    if (Path(params.command).name.lower() not in {"npx", "npx.cmd"} or not args
+    if (launcher not in {"npx", "npx.cmd"} or not args
             or not re.fullmatch(r"@playwright/mcp(?:@(?:latest|[\d.]+))?", args.pop(0))):
         return False
     if "--browser" in args:
@@ -257,7 +264,15 @@ async def _observe(client: Any, name: str, args: dict, current_url: str | None) 
     has_snapshot = "### Snapshot" in text
     if has_snapshot:
         text = text.partition("### Snapshot")[2].strip()
-        text = re.sub(r"^```(?:yaml)?\s*|\s*```$", "", text).strip()
+        # Large navigations can return only a link to a file plus console events.
+        # Never open a returned path. Request browser_snapshot through the same session.
+        text = re.split(r"(?m)^### (?:Events|Ran Playwright code|Page)\s*$", text, maxsplit=1)[0].strip()
+        if text.startswith("```"):
+            block = re.fullmatch(r"```(?:yaml|yml)?\s*\n(.*?)\n?```", text, re.S)
+            text = block[1].strip() if block else ""
+    if re.match(r"(?i)^(?:-\s*)?\[snapshot\]\(", text):
+        text = ""
+    has_snapshot = has_snapshot and bool(text)
     if re.fullmatch(r"(?i)\[(?:binary|image)[^\]]*\]", text):
         binary, text = True, ""
     if text == "### Page":

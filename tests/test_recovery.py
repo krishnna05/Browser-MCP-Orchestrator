@@ -31,7 +31,9 @@ async def test_exponential_backoff(monkeypatch):
         delays.append(delay)
 
     async def failing():
-        raise ProviderError(429)
+        failure = ProviderError(429)
+        failure.response = type("Response", (), {"headers": {"Retry-After": "2"}})()
+        raise failure
 
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     log = Telemetry("test", lambda event: None)

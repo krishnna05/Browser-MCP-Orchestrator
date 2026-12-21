@@ -121,8 +121,8 @@ async def test_no_fallback_cycle(browser):
         "Read example.org",
         **options(registry(FAST, STRONG), {"fast": first, "strong": second}, browser, max_retries=3),
     )
-    assert result.workflow_status == "PARTIAL" and result.model_call_count == 4
-    assert [s["details"]["profile_id"] for s in events(result, "model")] == ["fast", "strong", "strong", "strong"]
+    assert result.workflow_status == "PARTIAL" and result.model_call_count == 3
+    assert [s["details"]["profile_id"] for s in events(result, "model")] == ["fast", "strong", "strong"]
     assert result.model_usage.fallback_attempts == 1
 
 

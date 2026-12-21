@@ -288,7 +288,10 @@ async def test_owned_provider_receives_output_cap(monkeypatch, browser, provider
         OBJECTIVE, registry=catalog, mcp_agent=browser, cost_policy=STRICT,
         prices=prices(configuration.model, provider=provider_name))
     assert result.workflow_status == "SUCCESS", (result.termination_reason, result.budget_summary, result.invocations)
-    assert received["max_tokens"] == 2000
+    if provider_name == "groq":
+        assert received["model_kwargs"]["max_completion_tokens"] == 2000 and "max_tokens" not in received
+    else:
+        assert received["max_tokens"] == 2000
     assert received["max_retries"] == 0 and received["http_async_client"].is_closed
     assert result.cost_summary.cost_status == "UNKNOWN" and result.budget_summary.reserved_usd == D("0.014")
 

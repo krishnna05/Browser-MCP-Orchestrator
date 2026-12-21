@@ -41,10 +41,11 @@ _DEPENDENT = re.compile(
     r"click|search|first open|from there|paste|copy|use|login|filter|redirect|session|"
     r"depending|subsequently|only when|result of|in order|one at a time|open first|"
     r"returned|obtained|pass (?:it|them)|fill|derived from|look up|enter|select|download|"
-    r"and (?:go|navigate)|using (?:it|that|its)|with (?:that|those|its)|sequentially)\b"
+    r"and (?:go|navigate)|using (?:it|that|its(?! (?:documentation|manuals?|changelog|guides?|reports?|pages?)\b))|"
+    r"with (?:that|those|its)|sequentially)\b"
 )
 _COLLECT = re.compile(
-    r"(?i)\b(?:compare|contrast|extract|collect|retrieve|read|list|summari[sz]e|check|"
+    r"(?i)\b(?:compare|contrast|find|show|extract|collect|retrieve|read|list|summari[sz]e|check|"
     r"verify|validate|review|cross-check|gather|fetch|report|identify|differences?)\b"
 )
 

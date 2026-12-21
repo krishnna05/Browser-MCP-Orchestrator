@@ -29,13 +29,18 @@ def command(manifest, row=None):
     filters = dict(profile=row["profile"], task_id=row["task_id"]) if row else manifest["filters"]
     for key, value in filters.items():
         if value is not None:
-            flags.extend(["--" + key.replace("_", "-"), value])
+            for entry in value if isinstance(value, list) else [value]:
+                flags.extend(["--" + key.replace("_", "-"), entry])
     if row and manifest["mode"] == "live_model":
         flags.extend(["--limit", 1])
     for key in ("max_calls", "max_seconds", "max_usd"):
         if manifest[key] is not None:
             flags.extend(["--" + key.replace("_", "-"), manifest[key]])
     if manifest["mode"] == "live_model":
+        if manifest.get("model_profile"):
+            flags.extend(["--model-profile", manifest["model_profile"]])
+        if manifest.get("groq_snapshot"):
+            flags.append("--groq-snapshot")
         flags.append("--dry-run")
     return r".\.venv\Scripts\python.exe -m benchmarks.cli " + " ".join(map(str, flags))
 

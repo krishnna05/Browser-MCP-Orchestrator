@@ -1,0 +1,12 @@
+# Standard on-demand list prices checked 2026-12-21. No effective date supplied.
+# The context window is a conservative ceiling on accepted prompt tokens.
+prices:
+  - provider: groq
+    model: openai/gpt-oss-120b
+    input_price_per_million_tokens: 0.33
+    cached_input_price_per_million_tokens: 0.17
+    output_price_per_million_tokens: 0.71
+    pricing_source: https://console.groq.com/docs/model/openai/gpt-oss-120b
+    pricing_version: groq-standard-2026-12-21
+    hard_input_token_limit: 131072
+    output_limit_enforced: true

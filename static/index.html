@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Browser-MCP Orchestrator</title>
+  <link rel="icon" href="/static/mark.svg">
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="/static/app.js"></script>
 </head>
@@ -15,20 +16,19 @@
       <svg class="logo" viewBox="0 0 36 36" aria-hidden="true"><path d="M3 12 18 4l15 8-15 8zM3 18l15 8 15-8M3 24l15 8 15-8"/></svg>
       <h1>Browser-MCP <span>Orchestrator</span></h1>
     </div>
-    <a href="/docs" target="_blank" rel="noopener">API docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+    <nav aria-label="Execution views">
+      <button id="open-workspace" aria-pressed="true">Workspace</button>
+      <button id="open-archive" aria-pressed="false">History</button>
+      <button id="open-analytics" aria-pressed="false">Analytics</button>
+      <button id="open-benchmarks" aria-pressed="false">Benchmarks</button>
+    </nav>
   </div>
 </header>
 <main class="wrap">
-  <nav aria-label="Execution views">
-    <button id="open-workspace" aria-pressed="true">Workspace</button>
-    <button id="open-archive" aria-pressed="false">History</button>
-    <button id="open-analytics" aria-pressed="false">Analytics</button>
-    <button id="open-benchmarks" aria-pressed="false">Benchmarks</button>
-  </nav>
   <div id="workspace">
   <section class="intro">
-    <div><h2>Execution workspace</h2>
-      <p>Run a browser research task and follow the evidence through four agents.</p></div>
+    <div><h2>Research workspace</h2>
+      <p>Preview the plan for free or run a task to collect and verify evidence.</p></div>
     <div class="runtime"><span id="provider">Checking configuration…</span><code id="model"></code><span id="profile-count"></span></div>
   </section>
   <div class="grid">
@@ -38,10 +38,11 @@
         <textarea id="objective" required maxlength="4096" placeholder="Enter a public URL and describe the information you need…"></textarea>
         <small id="length">0 / 4096</small>
       </div>
-      <div class="examples"><span>Try an example</span>
-        <button type="button" data-example="Extract the first three quotes and their authors from https://quotes.toscrape.com">Quotes</button>
-        <button type="button" data-example="List the first five repositories and their descriptions from https://github.com/trending">GitHub trending</button>
+      <div class="examples"><span>Examples</span>
+        <button type="button" id="interview-example" hidden>Global interview planner</button>
+        <button type="button" id="support-example" hidden>Groq · Support routing</button>
       </div>
+      <div class="settings">
       <div class="mode">
         <label for="mode">Execution mode</label>
         <select id="mode">
@@ -58,32 +59,102 @@
           <option value="sequential">Sequential</option>
           <option value="parallel">Parallel</option>
         </select>
-        <button type="button" id="analyze" disabled>Analyze task</button>
+      </div>
+      </div>
+      <p id="interview-note" hidden>Check three city clocks on timeanddate.com and draft an invitation with Groq. Nothing is booked or sent.</p>
+      <p id="support-note" hidden>Change the dollar budget to test a different cap. Three live pages, at most one Groq call. No customer data.</p>
+      <p id="local-note" hidden>Reads live PyPI pages and verifies package details locally. No API key needed.</p>
+      <div id="key-group" hidden>
+        <label for="run-key" id="key-label">Provider API key</label>
+        <input id="run-key" type="password" autocomplete="off" spellcheck="false"
+               autocapitalize="none" aria-describedby="key-help" placeholder="Paste a key for this run only">
+        <p id="key-help"></p>
       </div>
       <p id="notice" role="alert" hidden></p>
       <div class="actions">
+        <button type="button" id="analyze" disabled>Analyze task</button>
         <button id="execute" class="primary" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8z"/></svg>Execute workflow</button>
         <button id="stop" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button>
       </div>
     </form>
-    <section class="panel">
+    <section class="panel activity">
       <div class="timeline-heading">
         <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Live timeline</h3>
         <span id="status" role="status">Idle</span>
       </div>
       <div class="timeline">
         <div id="empty">
-          <svg viewBox="0 0 160 66" aria-hidden="true">
-            <path d="M20 33h25q8 0 13-10t12-10h20q7 0 12 10t13 10h25M45 33q8 0 13 10t12 10h20q7 0 12-10t13-10" />
-            <circle cx="20" cy="33" r="6"/><circle cx="80" cy="13" r="6"/><circle cx="80" cy="53" r="6"/><circle cx="140" cy="33" r="6"/>
-          </svg>
-          <strong>Waiting for a workflow</strong>
-          <p>Agent decisions and browser events will appear here.</p>
+          <div class="flow">
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 22 12 12 22 2 12Z M12 8v8M8 12h8"/></svg>Supervisor</div>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 .01 0 M16 8l-2.5 5.5L8 16l2.5-5.5Z"/></svg>Navigator</div>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5z M9 10h6M9 14h6M9 18h3"/></svg>Extractor</div>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 6v5q0 7-9 11-9-4-9-11V6Z M8 12l3 3 5-6"/></svg>Evaluator</div>
+          </div>
+          <strong>Ready to follow your research</strong>
+          <p>Choose an example and select Analyze task to preview the plan. Execute workflow shows live agent activity here.</p>
         </div>
         <ol id="events" role="log" aria-label="Live workflow events"></ol>
       </div>
     </section>
   </div>
+  <section id="results" class="panel report" aria-labelledby="result-title" hidden>
+    <h3 id="result-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H5V3zM9 12h6M9 16h4M14 3v5h5"/></svg>Results</h3>
+    <p id="result-summary" role="status"></p>
+    <section id="interview-brief" hidden aria-labelledby="interview-headline">
+      <header class="meeting-heading">
+        <h4 id="interview-headline"></h4>
+        <span id="meeting-date"></span>
+      </header>
+      <p id="panel-overlap"></p>
+      <div class="pilot-grid">
+        <div>
+          <h4 id="schedule-title"></h4>
+          <div id="meeting-slots"></div>
+          <p id="meeting-reason"></p>
+          <details id="other-schedule"><summary>Compare the alternative</summary><p id="alternative"></p></details>
+        </div>
+        <div>
+          <h4>Candidate invitation · Draft only</h4>
+          <p id="invitation"></p>
+        </div>
+      </div>
+      <p class="assumptions">Assumes 09:00–17:00 local office hours. Check calendars and holidays before reaching out. Nothing has been booked or sent.</p>
+      <h4>City clocks checked today</h4>
+    </section>
+    <section id="support-brief" hidden aria-labelledby="pilot-title">
+      <div class="pilot-grid">
+        <div>
+          <h4 id="pilot-title">Groq pilot proposal</h4>
+          <p id="pilot-split"></p>
+          <p id="pilot-reason"></p>
+          <h4 id="pilot-gate-title">Quality test before rollout</h4>
+          <p id="pilot-gate"></p>
+        </div>
+        <div>
+          <h4>Projected monthly inference cost</h4>
+          <p id="pilot-cap"></p>
+          <div class="table-scroll">
+            <table aria-label="Routing options and projected costs">
+              <thead><tr><th>120B queues</th><th>Share</th><th>USD/mo</th><th>Decision</th></tr></thead>
+              <tbody id="pilot-options"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <p class="assumptions">Scenario only · 100,000 tickets/month. Each ticket gets one uncached call with 2,000 input and 300 billed output tokens. Urgent cases require human review. No quality or latency tests have been run.</p>
+      <h4>Published rates · Groq</h4>
+    </section>
+    <ol id="findings"></ol>
+    <details id="full-report"><summary>Full report and sources</summary>
+    <pre id="report">Run a workflow to see the findings and sources.</pre>
+    <div id="details" hidden>
+      <h4>Termination reason</h4><p id="reason"></p>
+      <h4>Missing requirements</h4><ul id="missing"></ul>
+      <h4>Sources</h4><ul id="sources"></ul>
+    </div>
+    </details>
+    <details><summary>Execution history</summary><ol id="history"></ol></details>
+  </section>
   <section class="panel routing" id="collection" hidden>
     <div class="timeline-heading">
       <h3 id="collection-title">Source collection</h3>
@@ -141,6 +212,8 @@
       <span id="verification-time"></span>
     </div>
     <div class="badges" id="verification-counts"></div>
+    <h3>Requirement coverage</h3>
+    <ul id="requirement-coverage"></ul>
     <p id="verification-summary"></p>
     <div class="table-scroll">
       <table aria-label="Claim verification">
@@ -154,16 +227,6 @@
     </section>
     <h4>Verification limitations</h4>
     <ul id="limitations"></ul>
-  </section>
-  <section class="panel report">
-    <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H5V3zM9 12h6M9 16h4M14 3v5h5"/></svg>Final report</h3>
-    <pre id="report">Run a workflow to see the findings and sources.</pre>
-    <div id="details" hidden>
-      <h4>Termination reason</h4><p id="reason"></p>
-      <h4>Missing requirements</h4><ul id="missing"></ul>
-      <h4>Sources</h4><ul id="sources"></ul>
-    </div>
-    <details><summary>Execution history</summary><ol id="history"></ol></details>
   </section>
   </div>
   <section id="archive" hidden>

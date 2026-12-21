@@ -188,7 +188,69 @@ class VerificationMetrics(BaseModel):
     source_coverage: float | None = None
 
 
+class RequirementCoverage(BaseModel):
+    requirement_id: str
+    subject: str | None = None
+    requested_property: str
+    scope: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
+    supporting_claim_ids: list[str] = Field(default_factory=list)
+    conflicting_claim_ids: list[str] = Field(default_factory=list)
+    coverage_status: Literal["SATISFIED", "MISSING", "CONFLICTING", "UNVERIFIED", "PARTIALLY_SATISFIED"]
+    missing_reason: str | None = None
+
+
+class RoutingOption(BaseModel):
+    plan_id: str
+    queues: str
+    large_percent: int
+    monthly_usd: str
+    eligible: bool
+
+
+class RoutingChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_id: str
+    rationale: str = Field(min_length=10, max_length=600)
+    quality_gate: str = Field(min_length=10, max_length=400)
+
+
+class SupportBrief(BaseModel):
+    monthly_budget: int
+    spending_cap: str
+    options: list[RoutingOption]
+    proposal: RoutingChoice | None = None
+
+
+class InterviewOption(BaseModel):
+    plan_id: Literal["compact", "buffered"]
+    london_first: str
+    bengaluru: str
+    london_second: str
+    new_york: str
+    gap_minutes: int
+
+
+class InterviewChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    plan_id: Literal["compact", "buffered"]
+    rationale: str = Field(min_length=12, max_length=350)
+    invitation: str = Field(min_length=12, max_length=300)
+
+
+class InterviewBrief(BaseModel):
+    day: str
+    overlap_minutes: int
+    options: list[InterviewOption]
+    choice: InterviewChoice | None = None
+    draft: str | None = None
+
+
 class Verification(BaseModel):
+    interview_brief: InterviewBrief | None = None
+    support_brief: SupportBrief | None = None
+    requirement_coverage: list[RequirementCoverage] = Field(default_factory=list)
+    excluded_claims: list[Claim] = Field(default_factory=list)
     claim_requirements: dict[str, str] = Field(default_factory=dict)
     claims: list[Claim] = Field(default_factory=list)
     citations: list[Citation] = Field(default_factory=list)

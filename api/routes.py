@@ -7,14 +7,14 @@ from fastapi.responses import FileResponse
 from orchestration.graph import run_orchestrator_execution
 from orchestration.state import ExecutionResult
 
-from .dependencies import execution
+from .dependencies import execution, local_request
 from .schemas import ErrorResponse, Health, PublicConfig, Readiness, RoutingPreview, RunRequest
 from .streaming import EventStream, events, while_connected
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 router = APIRouter()
 RunOptions = Annotated[dict, Depends(execution)]
-ERRORS = {status: {"model": ErrorResponse} for status in (422, 429, 500, 503)}
+ERRORS = {status: {"model": ErrorResponse} for status in (403, 422, 429, 500, 503)}
 
 
 @router.get("/", include_in_schema=False)
@@ -42,7 +42,7 @@ async def ready(request: Request, response: Response) -> Readiness:
 
 @router.get("/api/v1/config")
 async def config(request: Request) -> PublicConfig:
-    return request.app.state.runtime.public_config()
+    return request.app.state.runtime.public_config(local=local_request(request))
 
 
 @router.post("/api/v1/routing/preview", responses={code: ERRORS[code] for code in (422, 503)})

@@ -106,7 +106,7 @@ class Registry:
 
 def load_registry(
     primary: ProviderConfig, directory: Path = Path("."), *,
-    resolve: Callable = load_llm_config,
+    resolve: Callable = load_llm_config, primary_only: bool = False, preview: bool = False,
 ) -> Registry:
     try:
         policy = RoutingPolicy.model_validate(read_yaml(directory / "routing.yaml"))
@@ -116,6 +116,8 @@ def load_registry(
                          or part in ModelProfile.model_fields or part in RoutingPolicy.model_fields)
         raise ConfigurationError(f"Invalid routing policy. Check {field or 'profile definitions'}.") from None
     providers = {}
+    if primary_only:
+        return Registry(primary, policy, borrowed=preview)
     if policy.allow_cross_provider_fallback:
         for p in policy.profiles:
             if (p.enabled and p.fallback_eligible and p.provider != primary.provider

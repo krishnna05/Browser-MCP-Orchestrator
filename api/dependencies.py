@@ -1,6 +1,7 @@
 """Application-scoped graph and admission control, with request-scoped resources."""
 
 import asyncio
+import os
 import re
 import shutil
 import sys
@@ -9,6 +10,7 @@ from importlib.util import find_spec
 from typing import Any, get_args
 
 from fastapi import Request
+from pydantic import SecretStr
 
 from orchestration.config import BrowserLimits, ConfigurationError, ProviderConfig, WorkflowConfig, load_llm_config
 from orchestration.cost import CostPolicy
@@ -18,6 +20,9 @@ from orchestration.graph import build_orchestrator_graph
 from orchestration.model_registry import Registry, load_registry
 from orchestration.planner import plan_execution
 from orchestration.router import Mode, Router
+from orchestration.interview import OBJECTIVE as INTERVIEW
+from orchestration.support import OBJECTIVE, pilot_budget
+from orchestration.records import package_targets
 from orchestration.state import ClaimStatus, WorkflowStatus
 from orchestration.telemetry import redact
 from orchestration.tools import BrowserPool, PlaywrightFactory, browser_parameters, requires_review
@@ -29,6 +34,39 @@ class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
         self.status = status
         self.detail = ErrorDetail(code=code, message=message)
+
+
+RunKey = tuple[str, SecretStr]
+
+
+def local_request(request: Request) -> bool:
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    origin = request.headers.get("origin")
+    return bool(request.client and request.client.host in {"127.0.0.1", "::1"}
+                and request.url.hostname in hosts
+                and (origin is None or origin == str(request.base_url).rstrip("/")))
+
+
+def standard_endpoint(provider: str) -> bool:
+    # A personal key must never follow a locally configured provider proxy.
+    names = ("GROQ_BASE_URL", "GROQ_API_BASE") if provider == "groq" else ("OPENAI_BASE_URL", "OPENAI_API_BASE")
+    return not any(os.getenv(name) for name in names)
+
+
+def run_key(request: Request) -> RunKey | None:
+    auth = request.headers.getlist("authorization")
+    providers = request.headers.getlist("x-run-provider")
+    if not auth and not providers:
+        return None
+    if not local_request(request):
+        raise ApiError(403, "LOCAL_ONLY", "Personal keys require a local, same-origin workspace.")
+    match = re.fullmatch(r"Bearer ([!-~]{1,512})", auth[0]) if len(auth) == 1 else None
+    if not match or len(providers) != 1 or providers[0] not in ("groq", "openai"):
+        raise ApiError(422, "INVALID_RUN_KEY", "Check the provider and re-enter your key.")
+    key = match[1]
+    if key.startswith("sk-" if providers[0] == "groq" else "gsk_"):
+        raise ApiError(422, "INVALID_RUN_KEY", "The key appears to belong to another provider.")
+    return providers[0], SecretStr(key)
 
 
 class Runtime:
@@ -79,12 +117,17 @@ class Runtime:
         if self.history:
             self.history.db.close()
 
-    def check(self) -> tuple[Readiness, ProviderConfig | None, Callable | None, Registry | None]:
+    def check(self, override: RunKey | None = None) -> tuple[Readiness, ProviderConfig | None, Callable | None, Registry | None]:
         unavailable = []
         try:
             provider = self.provider_loader()
         except ConfigurationError:
             provider = None
+        if override:
+            name, secret = override
+            if not provider or provider.provider != name or not standard_endpoint(name):
+                raise ApiError(422, "INVALID_RUN_KEY", "Check the local provider settings and refresh.")
+            provider = provider.model_copy(update={"api_key": secret})
         if not provider or not provider.api_key or not provider.api_key.get_secret_value().strip():
             unavailable.append("provider_configuration")
         if provider and self.model_factory is None and not find_spec(f"langchain_{provider.provider}"):
@@ -93,7 +136,16 @@ class Runtime:
         registry = None
         if provider:
             try:
-                registry = self.registry_loader(provider)
+                if override:
+                    options = {"primary_only": True} if self.registry_loader is load_registry else {}
+                    registry = self.registry_loader(provider, **options)
+                    policy = registry.policy.model_copy(update={"allow_cross_provider_fallback": False})
+                    registry = Registry(provider, policy)
+                else:
+                    registry = self.registry_loader(provider)
+                    if "provider_configuration" in unavailable:
+                        # Preview may plan against the configured model. options() still checks readiness.
+                        registry = Registry(provider, registry.policy, borrowed=True)
                 if not any(p.provider == registry.primary and p.supports("evaluator") for p in registry.profiles):
                     unavailable.append("routing_configuration")
             except ConfigurationError:
@@ -118,7 +170,7 @@ class Runtime:
         )
         return report, provider, factory, registry
 
-    def public_config(self) -> PublicConfig:
+    def public_config(self, *, local: bool = False) -> PublicConfig:
         report, provider, _, registry = self.check()
         count = len(registry.profiles) if registry else 0
         model = provider.model if provider else ""
@@ -127,7 +179,11 @@ class Runtime:
             model = None
         batches = registry.policy.max_verification_batches if registry else 0
         return PublicConfig(
+            interview_example=INTERVIEW if provider and provider.provider == 'groq' else None,
+            support_example=OBJECTIVE if provider and provider.provider == "groq" else None,
             **self.cost_policy.model_dump(),
+            run_key_available=bool(local and provider and standard_endpoint(provider.provider)
+                                   and not set(report.unavailable).difference({"provider_configuration"})),
             persistence_enabled=self.history is not None, persistence_mode=self.settings.persistence_mode,
             history_available=bool(self.history and self.history.db.ready),
             pricing_available=bool(registry and any(self.prices.lookup(p.provider, p.model)
@@ -184,16 +240,35 @@ class Runtime:
                 safe, router, limits, payload.parallelism, isolated=self.isolated(factory),
             )
             preview.warnings.extend(preview.execution_plan.warnings)
-        if report.unavailable:
+        packages = package_targets(objective)
+        if (pilot_budget(objective) or objective == INTERVIEW) and preview.execution_plan:
+            preview.planned_routes = [route for route in preview.planned_routes if route.role == "evaluator"]
+            preview.warnings = [*preview.execution_plan.warnings,
+                                "Check three city clocks and compare schedules. At most one Groq call for the invitation."
+                                if objective == INTERVIEW else
+                                "Check three pricing pages locally. At most one Groq call for the pilot."]
+        if packages and preview.execution_plan:
+            preview.planned_routes.clear()
+            preview.execution_plan.estimated_model_call_demand = 0
+            preview.warnings = [*preview.execution_plan.warnings, "Read package details directly from PyPI without a model call."]
+        if report.unavailable == ["provider_configuration"] and not packages:
+            preview.warnings.append("Preview only. Supply a provider key to execute.")
+        elif set(report.unavailable) - {"provider_configuration"}:
             preview.warnings.append("Local execution prerequisites are missing. Check /ready.")
         return preview
 
-    def options(self, payload: RunRequest) -> dict:
+    def options(self, payload: RunRequest, override: RunKey | None = None) -> dict:
         limits = self.limits(payload)
-        report, provider, factory, registry = self.check()
-        if not report.configuration_present:
+        report, provider, factory, registry = self.check(override)
+        if payload.objective.strip() == INTERVIEW and (not provider or provider.provider != "groq"):
+            raise ApiError(503, "CONFIGURATION_ERROR", "Configure Groq to run the interview planner.")
+        if pilot_budget(payload.objective) and (not provider or provider.provider != "groq"):
+            raise ApiError(503, "CONFIGURATION_ERROR", "Configure Groq to run the support pilot.")
+        packages = package_targets(payload.objective)
+        local_only = bool(packages and registry and report.unavailable == ["provider_configuration"])
+        if not report.configuration_present and not local_only:
             raise ApiError(503, "CONFIGURATION_ERROR", "Required provider, routing or browser configuration is unavailable.")
-        if report.unavailable:
+        if report.unavailable and not local_only:
             raise ApiError(503, "DEPENDENCY_ERROR", "A required local dependency is unavailable. Check /ready.")
         return {
             "user_objective": payload.objective.strip(),
@@ -203,7 +278,7 @@ class Runtime:
             "compiled_graph": self.graph, "provider_config": provider,
             "client_factory": factory, "browser_pool": self.pool,
             "isolated_sessions": self.isolated(factory), "parallelism": payload.parallelism,
-            "model": self.model_factory() if self.model_factory and not self.profile_factory else None,
+            "model": self.model_factory() if self.model_factory and not self.profile_factory and not packages else None,
         }
 
 
@@ -215,6 +290,6 @@ async def execution(request: Request, payload: RunRequest) -> AsyncIterator[dict
     task = asyncio.current_task()
     runtime.active.add(task)
     try:
-        yield runtime.options(payload)
+        yield runtime.options(payload, run_key(request))
     finally:
         runtime.active.discard(task)

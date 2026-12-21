@@ -80,6 +80,9 @@ class VerificationConfig(BaseModel):
 
 
 class PublicConfig(CostPolicy):
+    interview_example: str | None = None
+    support_example: str | None = None
+    run_key_available: bool = False
     persistence_enabled: bool
     persistence_mode: PersistenceMode
     history_available: bool

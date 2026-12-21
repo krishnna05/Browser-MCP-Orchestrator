@@ -1,0 +1,7 @@
+{
+  "name": "browser-mcp-local-benchmarks",
+  "private": true,
+  "dependencies": {
+    "@playwright/mcp": "0.0.84"
+  }
+}

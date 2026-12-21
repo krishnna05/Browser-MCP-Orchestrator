@@ -8,6 +8,8 @@ from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from orchestration.config import ConfigurationError
+
 from .adapters import Blocked
 from .dataset import COUNTS, PROFILES, VERSION, Dataset
 from .reporting import report
@@ -26,10 +28,13 @@ def main(argv=None):
     parser.add_argument("command", choices=["validate", "list", "run", "compare", "report"])
     parser.add_argument("--mode", choices=MODES, default="offline")
     parser.add_argument("--profile", choices=PROFILES)
+    parser.add_argument("--model-profile", help="Require this configured primary ID for fixed live execution")
     parser.add_argument("--category", choices=COUNTS)
     parser.add_argument("--difficulty", choices=["easy", "medium", "hard"])
     parser.add_argument("--split", choices=["all", "development", "holdout"], default="all")
-    parser.add_argument("--task-id")
+    parser.add_argument("--task-id", action="append", help="Repeat to select an exact ordered set of tasks")
+    parser.add_argument("--groq-snapshot", action="store_true",
+                        help="Use the dated Groq benchmark prices and strict 4096-token output ceiling")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--repetitions", type=int)
     parser.add_argument("--seed", type=int, default=42)
@@ -46,6 +51,8 @@ def main(argv=None):
     command, key = args.pop("command"), args.pop("run_id")
     if command == "run" and not args["profile"] and args["mode"] != "live_model":
         args["profile"] = "adaptive_sequential"
+    if args["task_id"] and len(args["task_id"]) == 1:
+        args["task_id"] = args["task_id"][0]
     opts = Options(**args)
     try:
         if command == "validate":
@@ -77,7 +84,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Interrupted. Completed trials are retained.")
         return 130
-    except Blocked as exc:
+    except (Blocked, ConfigurationError) as exc:
         print(str(exc))
         return 2
     except Exception as exc:

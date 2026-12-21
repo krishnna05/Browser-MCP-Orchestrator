@@ -87,6 +87,15 @@ def summary(rows, applicable=None):
         warning="Small sample. Descriptive only." if len(tasks) < 30 else "Controlled fixtures only.",
         micro=quality(rows),
     )
+    calls = [c for r in rows for c in r.get("invocations", [])]
+    if calls:
+        data["inference"] = dict(
+            attempts=len(calls), duration_ms=distribution([c["duration_ms"] for c in calls]),
+            outcomes=dict(Counter(c["status"] for c in calls)),
+            parsing=dict(Counter(c.get("parse_status", "unrecorded") for c in calls)),
+            unknown_spend_attempts=sum(c["estimated_cost_usd"] is None for c in calls),
+            retries=sum(c["retry"] for c in calls), fallbacks=sum(c["fallback"] for c in calls),
+        )
     if len(tasks) == n:
         data["wilson95"] = dict(task_success=wilson(correct, n), workflow_completion=wilson(completed, n),
                                 false_success=wilson(false, completed))

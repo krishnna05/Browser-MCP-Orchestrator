@@ -26,6 +26,7 @@ class WorkflowConfig(BrowserLimits):
     max_iterations: int = Field(default=8, ge=1, le=100)
     deadline: float = Field(default=180, gt=0)
     model_timeout: float = Field(default=60, gt=0)
+    require_complete_usage: bool = False
     tool_timeout: float = Field(default=40, gt=0)
     max_retries: int = Field(default=2, ge=0, le=5)
     backoff: float = Field(default=0.5, ge=0)
@@ -58,7 +59,7 @@ def read_yaml(path: Path) -> dict:
 
 def load_llm_config(
     directory: Path = Path("."), *, environ: Mapping[str, str] | None = None,
-    provider_override: str | None = None,
+    provider_override: str | None = None, resolve_credentials: bool = True,
 ) -> ProviderConfig:
     env = os.environ if environ is None else environ
     config = read_yaml(directory / "mcp_agent.config.yaml")
@@ -75,6 +76,8 @@ def load_llm_config(
             or (llm.get("model") if original == provider else None)
             or config.get(provider, {}).get("default_model") or defaults[provider]
         )
+        if not resolve_credentials:
+            return ProviderConfig(provider=provider, model=model.strip())
         key_name = f"{prefix}_API_KEY"
         key = env.get(key_name, "").strip()
         if not key:
@@ -96,7 +99,9 @@ async def model_session(settings: ProviderConfig, *, output_limit: int | None = 
                 model=settings.model, temperature=0.0, max_retries=0,
                 http_client=sync_client, http_async_client=async_client,
             )
-            if output_limit:
+            if output_limit and provider == "groq":
+                options["model_kwargs"] = {"max_completion_tokens": output_limit}
+            elif output_limit:
                 options["max_tokens"] = output_limit
             try:
                 if provider == "groq":

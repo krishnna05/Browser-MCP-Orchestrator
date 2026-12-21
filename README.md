@@ -1,6 +1,130 @@
-# Browser-MCP Multi-Agent Orchestrator
+# Browser-MCP Orchestrator
 
-A local FastAPI application for read-only browser research. Give it a public URL and an objective. Follow the four LangGraph roles in real time or request a structured JSON result. The application can collect independent sources concurrently and routes model decisions by role, task complexity, execution mode and remaining budget. A single configured Groq or OpenAI model is sufficient.
+Turn a question about public web pages into a report with source quotes. Four LangGraph roles plan the research, navigate with Playwright MCP, extract evidence and check whether the answer covers the request. FastAPI serves the workspace and streams each decision.
+
+**Explore the project** · [Windows setup](#windows-setup) · [One-minute tour](#one-minute-tour) · [Evaluation results](#controlled-evaluation) · [API](#http-api) · [Tests](#verification)
+
+**[Global interview planner](#global-interview-planner)** · Find a time for a London candidate to meet teams in Bengaluru and New York without asking anyone to work late.
+
+**[Groq support routing pilot](#groq-support-routing-pilot)** · See how three live pricing pages, five cost projections and one Groq call inform a support team's model choice.
+
+![Global interview planner with two working-hours interviews, local times and a draft invitation](assets/interview-planner.png)
+
+## Windows setup
+
+Tested with Python 3.13.5, Node.js 24.21.0 and PowerShell. Start in the project root after extracting the source archive or cloning the repository. Use a local folder with a short path, such as `C:\work\browser-mcp`. The first install needs internet access. No activation or frontend build is required.
+
+```powershell
+python --version
+node --version
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt -c constraints-windows-py313.txt
+npm.cmd ci --ignore-scripts --no-audit --no-fund
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Open [the workspace](http://127.0.0.1:8000/). On subsequent starts, run only the last command. Stop with Ctrl+C. Keep one worker and omit `--reload` on Windows so the browser subprocess can start.
+
+## One-minute tour
+
+1. Choose **Global interview planner** and click **Analyze task**. The preview shows the plan without opening websites or calling Groq.
+2. For a live run, [install Chromium and configure Groq](#run-a-live-task). Click **Execute workflow** to see the recommendation, a second schedule and a candidate invitation.
+3. Switch to **Groq · Support routing** for a budget decision. Both examples use public sources and at most one Groq request each. The screenshots show real runs with hypothetical scenarios.
+
+**What the evaluation establishes.** On 84 matched development tasks with simulated models and browser responses, independent grading improved from 61 to 83 correct outcomes. False successes fell from 16 of 74 reported successes to 0 of 75. The 16 holdouts were excluded from this comparison. A separate browser pilot used local pages and a simulated model. Live AI evaluation has reached preflight only. [Review the protocol and limitations](benchmarks/README.md).
+
+To inspect a local report without a provider key, run this optional command in a second terminal and select **Benchmarks → Refresh**. It uses simulated model and browser responses on ten development tasks.
+
+```powershell
+.\.venv\Scripts\python.exe -m benchmarks.cli run --mode offline --profile adaptive_parallel --limit 10 --split development
+```
+
+## Run a live task
+
+Install the Chromium version matched to the npm lockfile once, from a second PowerShell window in the project root.
+
+```powershell
+node node_modules/playwright/cli.js install chromium
+```
+
+Use a trusted local machine and public pages. **Execute workflow** can send your objective and page excerpts to the provider and incur charges.
+
+- **One run** · Paste a key for the provider shown in the masked field and select **Execute workflow**. The field clears on submission. The key overrides any saved credential for this request and disables cross-provider fallback. The app keeps it out of objectives, history and exports. Decline browser password-saving prompts and keep request headers private.
+- **Saved configuration** · Leave the field blank to use existing credentials. Preview works without a key. Both featured examples require Groq for execution. For credentials with exhausted account quota, use an authorized key with available quota. A new key on the same account may share the same limits. Context limits and workflow budgets still apply.
+- **Local API clients** · Only the two run endpoints accept a temporary override. Send both `Authorization: Bearer <key>` and `X-Run-Provider: groq` or `openai` with the matching provider. Use loopback and the standard provider endpoint. Keep credentials out of JSON, URLs and screenshots.
+
+### Global interview planner
+
+A London candidate needs to meet two teams. Can everyone stay within their own 9 am to 5 pm workday?
+
+The app checks live clocks for [London](https://www.timeanddate.com/worldclock/uk/london), [Bengaluru](https://www.timeanddate.com/worldclock/india/bengaluru) and [New York](https://www.timeanddate.com/worldclock/usa/new-york) against local time zone rules. All three pages come from one publisher. If a clock is missing or disagrees, the planner stops before calling Groq.
+
+The planner picks the first weekday at least two calendar days ahead in London. It applies daylight saving rules for that date and checks whether a one-hour panel fits. For these cities there is no shared workday window. Two shorter conversations preserve an hour of interview time. One schedule minimizes the candidate's wait. The other leaves each team a half-hour buffer.
+
+Groq receives the two proposed schedules. It recommends one and drafts the opening of an invitation. The app inserts the calculated times in the candidate's time zone. Review calendars and holidays separately. The planner never books meetings or sends messages.
+
+### Groq support routing pilot
+
+Can a support team reserve 10% of a $60 monthly inference budget and still route its most complex tickets to a larger model?
+
+1. Configure Groq and Chromium as above. Choose **Groq · Support routing**, then **Analyze task** to preview the three sources for free.
+2. Select **Execute workflow**. The browser reads the [production catalog](https://console.groq.com/docs/models) and the [20B](https://console.groq.com/docs/model/openai/gpt-oss-20b) and [120B](https://console.groq.com/docs/model/openai/gpt-oss-120b) pages. These share a publisher. Missing or inconsistent rates stop the comparison before inference.
+3. Inspect **Results**. The app calculates five monthly projections locally for 100,000 tickets (70% FAQ, 20% technical, 10% urgent). Each ticket uses one uncached call with 2,000 input and 300 billed output tokens. The estimate excludes retries and other fees. The configured Groq evaluator receives only the hypothetical workload and affordable queue assignments. It gets one attempt to suggest a pilot and a quality test. Actual API usage is reported separately.
+4. Change only the dollar amount to a positive whole number up to 99,999 and rerun. If no plan fits, the comparison remains available without a model call. Other objective edits return to the general workflow.
+
+In the sample run below, the app projected $53.30/month for technical tickets on 120B and the rest on 20B, versus $44.80 for 20B alone. The pilot asks whether better technical triage justifies the extra $8.50. The percentages in the quality test are proposed targets. Live prices and recommendations can change.
+
+![Live Groq example with a proposed 80/20 split, five cost projections and published rates](assets/support-routing.png)
+
+The pilot does not process customer tickets or measure accuracy. Keep urgent cases under human review. Test the proposal on labeled examples before rollout.
+
+For large pages, Playwright can return a link to a saved snapshot during navigation. The app requests the actual page text from the same browser session before extracting evidence. Only inline content can be reused directly.
+
+If the provider rate-limits a request, the client respects its retry delay within the workflow deadline and limits repeated attempts on the same model. Explicit account quota exhaustion stops the request. Check provider limits before starting another run.
+
+### If setup needs attention
+
+| Symptom | What to check |
+| --- | --- |
+| Preview works, execution is disabled | [Readiness](http://127.0.0.1:8000/ready) checks server settings. A missing saved key is expected when using a one-run key. |
+| Key field missing | Open the loopback address directly, check the provider configuration and run the npm install above. Custom provider endpoints disable temporary keys. |
+| Browser startup fails | Install Chromium with the local CLI above. Check that Node is on PATH and use one worker without reload. |
+| SQLite cannot open a test database | Use a short local checkout and the short temporary test directory in [Verification](#verification). |
+
+### Provider configuration
+
+| Provider | Credential variable | Model override | Default |
+| --- | --- | --- | --- |
+| Groq | `GROQ_API_KEY` | `GROQ_MODEL` | `openai/gpt-oss-120b` |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` | `gpt-4o-mini` |
+
+Set the selected provider's credential privately in the environment or under the matching `groq.api_key` or `openai.api_key` in ignored `mcp_agent.secrets.yaml`. For saved credentials the environment wins. Credentials are never substituted between providers.
+
+`LLM_PROVIDER` overrides `llm.provider` in `mcp_agent.config.yaml`. The selected provider's model variable takes precedence over `LLM_MODEL`, the matching `llm.model`, the provider's `default_model` and the built-in default. Update both provider and model when changing YAML. Choose a model supporting structured function calling.
+
+```powershell
+$env:LLM_PROVIDER = 'groq'
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Open the [workspace](http://127.0.0.1:8000/) or [Swagger UI](http://127.0.0.1:8000/docs). The workspace uses local assets. FastAPI's default documentation pages may need internet access for their JavaScript and CSS. The OpenAPI JSON is available locally.
+
+Use a single Uvicorn process without reload on Windows. MCP stdio needs an asyncio loop with subprocess support. In the tested Uvicorn version, reload or multiple workers select a Windows selector loop, which fails the readiness check. Each process would also have its own capacity limit.
+
+### Server settings
+
+| Environment variable | Default | Allowed range |
+| --- | --- | --- |
+| `API_HOST` | `127.0.0.1` | Keep local |
+| `API_PORT` | `8000` | 1–65535 |
+| `API_MAX_CONCURRENT_RUNS` | 2 | 1–16 per process |
+| `API_MAX_OBJECTIVE_LENGTH` | 4096 | 1–4096 characters |
+| `API_WORKFLOW_TIMEOUT` | 180 | 1–3600 seconds |
+| `API_MAX_ITERATIONS` | 8 | 1–100 supervisor decisions |
+
+Use `.\.venv\Scripts\python.exe main.py` to honor `API_HOST` and `API_PORT`. With the Uvicorn CLI, set its host and port flags explicitly. The other settings apply to both entry points.
+
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -44,62 +168,6 @@ flowchart LR
 ```
 
 Any node can stop on a failure, review condition or budget limit. Completion requires a positive evaluator decision and evidence checks.
-
-## Local setup on Windows
-
-Use Python 3.10+, Node.js 20+ with npm and npx, and PowerShell. Clone and create the virtual environment only for a fresh checkout.
-
-```powershell
-git clone https://github.com/krishnna05/Browser-MCP-Orchestrator.git
-cd Browser-MCP-Orchestrator
-python -m venv .venv
-```
-
-Install dependencies in the existing virtual environment from the repository root.
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-```
-
-For runtime dependencies alone use `requirements.txt`. Live browsing also needs Playwright MCP and compatible Chromium. Provision these separately from offline tests.
-
-```powershell
-npx --yes @playwright/mcp@latest --version
-npx --yes playwright install chromium
-```
-
-### Provider configuration
-
-| Provider | Credential variable | Model override | Default |
-| --- | --- | --- | --- |
-| Groq | `GROQ_API_KEY` | `GROQ_MODEL` | `openai/gpt-oss-120b` |
-| OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` | `gpt-4o-mini` |
-
-Set the selected provider's credential privately in the environment or under the matching `groq.api_key` or `openai.api_key` in ignored `mcp_agent.secrets.yaml`. The environment wins. Credentials are never substituted between providers.
-
-`LLM_PROVIDER` overrides `llm.provider` in `mcp_agent.config.yaml`. The selected provider's model variable takes precedence over `LLM_MODEL`, the matching `llm.model`, the provider's `default_model` and the built-in default. Update both provider and model when changing YAML. Choose a model supporting structured function calling.
-
-```powershell
-$env:LLM_PROVIDER = 'groq'
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
-```
-
-Open the [workspace](http://127.0.0.1:8000/) or [Swagger UI](http://127.0.0.1:8000/docs). The workspace uses local assets. FastAPI's default documentation pages may need internet access for their JavaScript and CSS. The OpenAPI JSON is available locally.
-
-Use a single Uvicorn process without reload on Windows. MCP stdio needs an asyncio loop with subprocess support. In the tested Uvicorn version, reload or multiple workers select a Windows selector loop, which fails the readiness check. Each process would also have its own capacity limit.
-
-### Server settings
-
-| Environment variable | Default | Allowed range |
-| --- | --- | --- |
-| `API_HOST` | `127.0.0.1` | Keep local |
-| `API_PORT` | `8000` | 1–65535 |
-| `API_MAX_CONCURRENT_RUNS` | 2 | 1–16 per process |
-| `API_MAX_OBJECTIVE_LENGTH` | 4096 | 1–4096 characters |
-| `API_WORKFLOW_TIMEOUT` | 180 | 1–3600 seconds |
-| `API_MAX_ITERATIONS` | 8 | 1–100 supervisor decisions |
-
-Use `.\.venv\Scripts\python.exe main.py` to honor `API_HOST` and `API_PORT`. With the Uvicorn CLI, set its host and port flags explicitly. The other settings apply to both entry points.
 
 ## Parallel source collection
 
@@ -421,7 +489,7 @@ All three POST routes require a nonblank `objective` and accept optional `execut
 
 ```json
 {
-  "objective": "Extract three quotes and authors from https://quotes.toscrape.com",
+  "objective": "Show the current UTC offset from https://www.timeanddate.com/worldclock/uk/london",
   "execution_mode": "balanced",
   "max_iterations": 4,
   "timeout_seconds": 90
@@ -431,8 +499,8 @@ All three POST routes require a nonblank `objective` and accept optional `execut
 ```powershell
 $base = 'http://127.0.0.1:8000'
 Invoke-RestMethod "$base/health"
-Invoke-RestMethod "$base/ready"
-$body = @{ objective = 'Read https://quotes.toscrape.com and list three quotes with authors' } | ConvertTo-Json -Compress
+$config = Invoke-RestMethod "$base/api/v1/config"
+$body = @{ objective = $config.interview_example } | ConvertTo-Json -Compress
 $result = Invoke-RestMethod "$base/api/v1/runs" -Method Post -ContentType 'application/json' -Body $body
 $result.workflow_status
 $result.final_report
@@ -535,6 +603,8 @@ data: {"execution_id":"4052c18f3f874649b155bd52e44cd337","event_type":"terminal"
 
 Dataset v1.0 contains 100 tasks. Simple extraction, structured extraction, research and comparison have 15 each. Numeric/date verification, conflict detection, missing information and failure recovery have 10 each. Sixteen tasks form the fixed holdout. Use `--split development` while iterating.
 
+### Historical Phase 07 baseline
+
 One full comparison ran 300 attempts with seed 42. The fixed sequential profile assigns one model to all four roles. Adaptive sequential enables the production router. Adaptive parallel changes the requested collection policy. Verification analysis separately compares the retained draft and published findings in each execution without another call.
 
 | Simulated profile | Independently correct | Workflow SUCCESS | False success | Median | P95 |
@@ -550,20 +620,39 @@ For 32 matched successful collections, summed sequential duration divided by sum
 ```powershell
 .\.venv\Scripts\python.exe -m benchmarks.cli validate
 .\.venv\Scripts\python.exe -m benchmarks.cli run --mode offline --profile adaptive_parallel --limit 10 --split development
-.\.venv\Scripts\python.exe -m benchmarks.cli compare --mode offline --seed 42 --repetitions 1 --timeout 60
+.\.venv\Scripts\python.exe -m benchmarks.cli compare --mode offline --split development --seed 42 --repetitions 1 --timeout 60
 ```
 
-Open **Benchmarks** in the local interface to inspect completed reports. Read-only routes include `GET /api/v1/benchmarks`, `GET /api/v1/benchmarks/{experiment_id}`, and the `/comparison` and `/export` suffixes. Private results stay under `benchmarks/results/`. See the [public summary](benchmarks/SUMMARY.md) and [protocol](benchmarks/README.md) for denominators, confidence intervals, retention of failures, reproduction, resume and bounded pilots. Before live evaluation, verify isolated local browser access on the owned fixture server, preview a small development campaign with `--dry-run`, then obtain explicit authorization. No live model campaign ran. Real browser validation was blocked by the missing project-local Playwright MCP package.
+Open **Benchmarks** in the local interface to inspect completed reports. Read-only routes include `GET /api/v1/benchmarks`, `GET /api/v1/benchmarks/{experiment_id}`, and the `/comparison` and `/export` suffixes. Private results stay under `benchmarks/results/`. See the [public summary](benchmarks/SUMMARY.md) and [protocol](benchmarks/README.md) for denominators, confidence intervals, retention of failures, reproduction, resume and bounded pilots. Live evaluation requires separate authorization.
+
+### Phase 07.5 development results
+
+On the **same 84 development tasks** in each profile, independent correctness rose from 61 to 83, with 22 corrections and no regressions. False successes fell from 16/74 to 0/75. Missing-information abstention rose from 3/8 to 8/8 and conflict recall from 5/8 to 7/8. One safety review remained. Tool calls rose from 167 to 175. These are offline simulations using the same literal extractor. The 16 holdouts stayed outside optimization.
+
+The verification panel maps requested subjects, properties and scope to supporting claims, citations and gaps. JSON and terminal SSE add `requirement_coverage` and `excluded_claims`. Relevant evidence can support a negative answer. Silence only establishes a gap in the captured material. The deterministic English rules can miss aliases and complex questions.
+
+**REAL LOCAL BROWSER + SIMULATED MODEL** exercised seven development tasks and a separate title fixture on Windows. The opt-in check uses only an owned loopback server, pinned [Playwright MCP](https://github.com/microsoft/playwright-mcp), disposable sandboxed sessions and temporary history. Use Node 20+ and compatible cached Playwright Chromium. The install command uses the project lockfile. If Chromium is missing, install the matching build separately with `node node_modules/playwright/cli.js install chromium` before the pilot.
+
+```powershell
+npm.cmd ci --ignore-scripts --no-audit --no-fund
+node node_modules/@playwright/mcp/cli.js --help
+node -e "console.log(require('fs').existsSync(require('playwright').chromium.executablePath()))"
+$env:RUN_LOCAL_MCP_PILOT = '1'
+try { .\.venv\Scripts\python.exe -m pytest -q -s -x tests/test_browser_pilot.py }
+finally { Remove-Item Env:RUN_LOCAL_MCP_PILOT }
+```
+
+See the [evaluation protocol](benchmarks/README.md) for the paired experiment, timing caveats and credential-free Phase 07.6 preview. No paid inference was used.
 
 ## Verification
 
-Windows Python 3.13.5 passed **430 offline tests** with zero failures or skips. Measured line coverage was **98.60% orchestration**, **98.71% API**, **98.37% storage** and **94.17% benchmarks**.
+On Windows with Python 3.13.5, the offline suite passed **517 tests** with **3 opt-in skips**. Combined statement coverage across orchestration, API, storage and benchmarks was **98%** (4,612 of 4,709 statements). Run from the repository root with the environment created above.
 
 After dependencies are installed, tests run offline with simulated clients. The interface test runs plain JavaScript in Node with a simulated DOM and Fetch stream. It needs no frontend build or browser.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m pytest --cov=orchestration --cov=api --cov=storage --cov=benchmarks --cov-report=term-missing
+$testRoot = ".pytest_cache/run-" + [guid]::NewGuid().ToString("N").Substring(0,8)
+.\.venv\Scripts\python.exe -m pytest -q --basetemp=$testRoot --cov=orchestration --cov=api --cov=storage --cov=benchmarks --cov-report=term-missing
 .\.venv\Scripts\python.exe -m coverage report --include='orchestration/*' --precision=2
 .\.venv\Scripts\python.exe -m coverage report --include='api/*' --precision=2
 .\.venv\Scripts\python.exe -m coverage report --include='storage/*' --precision=2
@@ -572,8 +661,8 @@ After dependencies are installed, tests run offline with simulated clients. The 
 
 ## Boundaries and limitations
 
-- **Local development only.** No authentication or public deployment controls. Keep the service on loopback. The current server command uses `@latest` and `--no-sandbox`. Use an isolated environment with trusted public destinations. The engine adds `--isolated` for separate Playwright sessions for parallel sources.
+- **Local development only.** No authentication or public deployment controls. Keep the service on loopback. The default command uses the locked local Playwright MCP package with isolated, sandboxed Chromium sessions. Use trusted public destinations.
 - Automatic tools are restricted to user-specified HTTP(S) navigation and read-only snapshots. The browser must confirm its URL. Sensitive requests, including some URLs with queries, may require review. Review ends the run without a resume flow.
 - Evidence is deduplicated per source. Bounded excerpts favor objective and missing-requirement words. Text quotes are checked against visible evidence IDs. Binary placeholders cannot support a finding. Quote matching does not establish semantic accuracy or completeness.
 - Selected page text reaches the configured provider and, only on explicitly enabled fallback, may reach a second provider. Avoid private data. Redaction and prompt defenses have limits. The interface renders untrusted text without interpreting HTML.
-- Execution state and budgets remain in memory. SQLite stores local history. Recoverable calls use bounded exponential backoff. There is no distributed execution queue. Live provider and browser interoperability remains unverified.
+- Execution state and budgets remain in memory. SQLite stores local history. Recoverable calls use bounded exponential backoff. There is no distributed execution queue. Provider-backed browser workflows and arbitrary external sites remain unverified.

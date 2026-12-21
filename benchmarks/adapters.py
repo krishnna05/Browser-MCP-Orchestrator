@@ -4,9 +4,13 @@ import asyncio
 import json
 import re
 import shutil
+import subprocess
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from html import escape
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
 from types import SimpleNamespace as NS
 
 from mcp import StdioServerParameters
@@ -31,8 +35,17 @@ def render(page):
     return f'<!doctype html><meta charset="utf-8"><title>{title}</title><h1>{title}</h1><p>{escape(page.intro)}</p>{body}'
 
 
+class FixtureOrigin(str):
+    """A handle scoped to the lifetime of a fixture server."""
+
+    def __new__(cls, server):
+        origin = super().__new__(cls, f"http://127.0.0.1:{server.server_port}")
+        origin.active = True
+        return origin
+
+
 @asynccontextmanager
-async def site(pages):
+async def site(pages, *, isolation_probe=False):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
@@ -46,30 +59,56 @@ async def site(pages):
                 self.send_error(404)
                 return
             body = render(page).encode()
+            policy = "default-src 'none'; base-uri 'none'; form-action 'none'"
+            if isolation_probe:
+                policy += "; script-src 'nonce-Y29udHJvbGxlZA=='"
+                body += b"""<script nonce="Y29udHJvbGxlZA==">
+                    const prior = localStorage.getItem('fixture') || 'empty';
+                    const p = document.createElement('p');
+                    p.textContent = 'Previous storage ' + prior + ' tab ' + (window.name || 'empty');
+                    document.body.appendChild(p);
+                    window.name = location.pathname.slice(1);
+                    localStorage.setItem('fixture', window.name);
+                </script>"""
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", policy)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        origin = f"http://127.0.0.1:{server.server_port}"
+        origin = FixtureOrigin(server)
         thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
             yield origin
         finally:
+            origin.active = False
             await asyncio.to_thread(server.shutdown)
             thread.join()
 
 
+@lru_cache(maxsize=1)
 def installed_mcp():
     node = shutil.which("node")
-    entry = Path("node_modules/@playwright/mcp/cli.js")
+    root = Path(__file__).resolve().parents[1]
+    entry = root / "node_modules/@playwright/mcp/cli.js"
     if not node or not entry.is_file():
         raise Blocked("Requires installed Node and project-local node_modules/@playwright/mcp/cli.js. No downloads attempted.")
-    return node, str(entry.resolve())
+    try:
+        version = json.loads(entry.with_name("package.json").read_text())["version"]
+        if version != "0.0.84":
+            raise Blocked("Install the locked Playwright MCP version with npm ci.")
+        executable = subprocess.check_output(
+            [node, "-e", "console.log(require('playwright').chromium.executablePath())"],
+            cwd=root, text=True, timeout=10, stderr=subprocess.DEVNULL,
+        ).strip()
+        if not Path(executable).is_file():
+            raise Blocked("The pinned Playwright Chromium executable is missing.")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        raise Blocked("Cannot verify local Playwright prerequisites.") from exc
+    return node, str(entry), executable
 
 
 def reply(text="", error=False):
@@ -80,6 +119,7 @@ class Browser:
     def __init__(self, pages, fault, client=None, origin=None):
         self.pages, self.fault, self.client, self.origin = pages, fault, client, origin
         self.current = None
+        self.timings = None
         self.attempts = {}
 
     async def list_tools(self):
@@ -124,15 +164,31 @@ class Browser:
         separate_capture = self.fault in {"empty_once", "snapshot_reset", "empty_twice", "second_empty", "second_reset"}
         if self.client:
             actual = self.origin + "/" + url.rsplit("/", 1)[1]
+            start = monotonic()
             response = await self.client.call_tool(name, {"url": actual} if action == "navigate" else {})
+            if self.timings is not None:
+                self.timings[action + "_ms"] = elapsed(start)
             text = "\n".join(p.text for p in response.content if getattr(p, "text", ""))
             confirmed = extract_url_from_text(text)
-            if response.isError or (confirmed or action == "navigate") and confirmed != actual:
+            if response.isError or confirmed != actual:
                 return reply("Unconfirmed local page", True)
             self.current = url
-            if separate_capture and action == "navigate":
+            if self.timings is not None:
+                self.timings["confirmed"] = url.rsplit("/", 1)[1]
+            if action == "navigate":
                 return reply("Page URL: " + url)
-            return reply(text.replace(actual, url))
+            snapshot = text.partition("### Snapshot")[2]
+            rows = []
+            for line in snapshot.splitlines():
+                match = re.match(r'^\s*- (heading|cell|listitem|paragraph|text|complementary)\b(.*)$', line)
+                if match:
+                    value = re.sub(r'\s*\[(?:ref|level)=[^\]]+\]', '', match[2]).strip()
+                    value = value.removeprefix(":").strip().strip('"')
+                    if value:
+                        rows.append(value)
+            if self.timings is not None:
+                self.timings["rows"] = len(rows)
+            return reply("\n".join(rows))
         await asyncio.sleep(0.003)
         self.current = url
         if separate_capture and action == "navigate":
@@ -144,16 +200,41 @@ class Browser:
 
 
 @asynccontextmanager
-async def session(pages, fault, origin=None):
+async def session(pages, fault, origin=None, *, timings=None):
     if not origin:
         yield Browser(pages, fault)
         return
-    node, entry = installed_mcp()
-    params = StdioServerParameters(command=node, args=[
-        entry, "--isolated", "--headless", "--browser", "chromium", "--allowed-origins", origin,
-    ])
-    async with browser_session(params) as client:
-        yield Browser(pages, fault, client, origin)
+    if not isinstance(origin, FixtureOrigin) or not origin.active:
+        raise Blocked("An active fixture server is required.")
+    node, entry, executable = installed_mcp()
+    with TemporaryDirectory(prefix="fixture-mcp-") as folder:
+        params = StdioServerParameters(command=node, cwd=folder, args=[
+            entry, "--isolated", "--headless", "--sandbox", "--executable-path", executable,
+            "--allowed-origins", str(origin), "--output-dir", folder, "--no-webmcp",
+        ])
+        start = monotonic()
+        try:
+            async with browser_session(params) as client:
+                try:
+                    if timings is not None:
+                        timings["init_ms"] = elapsed(start)
+                        launch = monotonic()
+                        tabs = await client.call_tool("browser_tabs", {"action": "list"})
+                        if tabs.isError:
+                            raise Blocked("Isolated browser launch failed.")
+                        timings["launch_ms"] = elapsed(launch)
+                    browser = Browser(pages, fault, client, origin)
+                    browser.timings = timings
+                    yield browser
+                finally:
+                    closing = monotonic()
+        finally:
+            if timings is not None and "init_ms" in timings:
+                timings["close_ms"] = elapsed(closing)
+
+
+def elapsed(start):
+    return round((monotonic() - start) * 1000, 2)
 
 
 class SimulatedModel:

@@ -46,9 +46,11 @@ let calls = 0;
 let outcome = "";
 global.fetch = async (url, options) => {
   if (url === "/api/v1/config") {
-    return Response.json({ready: true, provider: "groq", model: "test", max_objective_length: 4096});
+    return Response.json({ready: true, run_key_available: true, provider: "groq", model: "test", max_objective_length: 4096});
   }
   if (url === "/api/v1/routing/preview") {
+    assert.equal(options.headers.Authorization, undefined);
+    assert.ok(!options.body.includes("test-run-key"));
     const data = {execution_plan: plan, complexity: {complexity_level: "simple", complexity_score: 0, concise_reason: unsafe},
       strategy: "lightweight", planned_routes: [{role: "evaluator", model: unsafe}], warnings: []};
     await new Promise(resolve => setImmediate(resolve));
@@ -56,6 +58,11 @@ global.fetch = async (url, options) => {
   }
   assert.equal(JSON.parse(options.body).execution_mode, "accuracy");
   calls++;
+  assert.equal(options.headers.Authorization, calls === 1 ? "Bearer test-run-key" : undefined);
+  assert.equal(options.headers["X-Run-Provider"], calls === 1 ? "groq" : undefined);
+  assert.equal(elements["run-key"].value, "");
+  assert.equal(options.redirect, "error");
+  assert.ok(!options.body.includes("test-run-key"));
   assert.equal(options.method, "POST");
   assert.equal(url, "/api/v1/runs/stream");
   if (outcome === "CANCEL") {
@@ -117,6 +124,8 @@ require("../static/app.js");
 const submit = () => elements.workflow.handlers.submit({preventDefault() {}});
 async function check() {
   await new Promise(resolve => setImmediate(resolve));
+  elements["run-key"].value = "test-run-key";
+  elements["run-key"].handlers.input();
   elements.objective.value = "Read example.org";
   elements.objective.handlers.input();
   assert.equal(elements.execute.disabled, false);
@@ -164,6 +173,9 @@ async function check() {
       assert.match(elements["verification-counts"].children[4].textContent, /50.0%/);
       const [supported, disputed] = elements.claims.children;
       assert.equal(supported.children[0].textContent, unsafe);
+      assert.equal(elements.results.hidden, false);
+      assert.equal(elements.findings.children.length, 1);
+      assert.equal(elements.findings.children[0].children[0].textContent, unsafe);
       assert.equal(disputed.children[1].dataset.state, "CONFLICTING");
       const detail = supported.children[3].children[1];
       assert.equal(detail.tag, "details");

@@ -2,9 +2,38 @@
 
 const byId = id => document.getElementById(id);
 const input = byId("objective");
-const examples = document.querySelectorAll("[data-example]");
+let interviewExample = "";
 let controller = null;
 let ready = false;
+let supportExample = "";
+let runProvider = null;
+const runKey = byId("run-key");
+
+function isPackageLookup() {
+  const url = "https://pypi\\.org/project/[a-z0-9][a-z0-9._-]{0,99}/";
+  return new RegExp("^(?:Show the package version and description from " + url +
+    "|Compare the package versions and descriptions from " + url + " and " + url + ")$", "i").test(input.value.trim());
+}
+
+function isInterview() {
+  return !!interviewExample && input.value.trim() === interviewExample.split("\n")[0];
+}
+
+function canExecute() {
+  if (isPackageLookup()) return ready || !!runProvider;
+  return runKey.value ? !!runProvider && /^[!-~]{1,512}$/.test(runKey.value) : ready;
+}
+
+function executionHeaders() {
+  const headers = {"Content-Type": "application/json"};
+  if (isPackageLookup()) runKey.value = "";
+  if (runKey.value) {
+    headers.Authorization = "Bearer " + runKey.value;
+    headers["X-Run-Provider"] = runProvider;
+    runKey.value = "";
+  }
+  return headers;
+}
 let preview = null;
 const mode = byId("mode");
 const parallelism = byId("parallelism");
@@ -80,13 +109,16 @@ function collectionEvent(event) {
 }
 
 function payload() {
-  return JSON.stringify({objective: input.value, execution_mode: mode.value || "auto",
+  return JSON.stringify({objective: isInterview() ? interviewExample : input.value, execution_mode: mode.value || "auto",
     parallelism: parallelism.value || "auto"});
 }
 
 function invalidatePlan() {
   preview?.abort();
   preview = null;
+  byId("results").hidden = true;
+  byId("support-brief").hidden = true;
+  byId("interview-brief").hidden = true;
   workers.clear();
   byId("workers").replaceChildren();
   byId("collection").hidden = true;
@@ -131,6 +163,7 @@ async function analyze() {
     }
     showPolicy(data.complexity, data.strategy, true);
     showPlan(data.execution_plan, true);
+    if (isPackageLookup()) byId("route-title").textContent = "Local extraction plan";
     byId("route-note").textContent = [data.complexity.concise_reason, ...data.warnings].join(" · ");
     byId("routes").replaceChildren();
     data.planned_routes.forEach(addRoute);
@@ -145,14 +178,24 @@ async function analyze() {
 function updateControls() {
   const busy = controller !== null;
   input.disabled = busy;
+  const local = isPackageLookup();
+  byId("local-note").hidden = !local;
+  byId("interview-example").disabled = busy;
+  byId("interview-note").hidden = !isInterview();
+  byId("support-example").disabled = busy;
+  byId("support-note").hidden = !supportExample ||
+    input.value.trim().replace(/\$[1-9]\d{0,4} monthly/, "$60 monthly") !== supportExample;
+  byId("key-group").hidden = local || !runProvider;
+  if (local) runKey.value = "";
+  runKey.disabled = busy || local;
+  byId("stop").hidden = !busy;
   mode.disabled = busy;
   parallelism.disabled = busy;
   byId("analyze").disabled = busy || !!preview || !input.value.trim();
   byId("analyze").textContent = preview ? "Analyzing…" : "Analyze task";
   byId("stop").disabled = !busy;
-  byId("execute").disabled = busy || !ready || !input.value.trim();
+  byId("execute").disabled = busy || !canExecute() || !input.value.trim();
   byId("length").textContent = input.value.length + " / " + input.maxLength;
-  examples.forEach(button => { button.disabled = busy; });
 }
 
 function notice(message) {
@@ -219,6 +262,11 @@ function showVerification(result) {
   const refs = new Map(result.citations.map(c => [c.evidence_id, c]));
   byId("verification").hidden = false;
   byId("verification-summary").textContent = result.verification_summary;
+  showList("requirement-coverage", (result.requirement_coverage || []).map(r => {
+    const label = [r.subject, ...r.scope, r.requested_property].filter(Boolean).join(" ");
+    return r.coverage_status.replaceAll("_", " ") + " · " + (r.missing_reason || label)
+      + (r.evidence_ids.length ? " (" + r.evidence_ids.join(", ") + ")" : "");
+  }));
   byId("verification-time").textContent = m.verification_duration_ms + " ms";
   const badges = [
     m.supported_claims + " / " + m.total_claims + " supported",
@@ -266,9 +314,92 @@ function showVerification(result) {
   showList("limitations", result.verification_limitations);
 }
 
+function presentResults(message, claims = [], citations = []) {
+  const panel = byId("results");
+  const list = byId("findings");
+  list.replaceChildren();
+  const sources = new Map(citations.map(source => [source.evidence_id, source]));
+  for (const claim of claims) {
+    if (claim.verification_status !== "SUPPORTED") continue;
+    const row = element("li", "");
+    row.append(element("p", claim.claim_text));
+    for (const id of claim.verified_evidence_ids || []) {
+      const source = sources.get(id);
+      const link = source && sourceLink(source.source_url);
+      if (link) row.append(link);
+    }
+    list.append(row);
+  }
+  byId("result-summary").textContent = message;
+  byId("full-report").open = !list.children.length && byId("details").hidden === false;
+  panel.hidden = false;
+  if (!byId("workspace").hidden) panel.scrollIntoView?.({block: "nearest"});
+}
+
+function showSupport(brief) {
+  byId("support-brief").hidden = !brief;
+  if (!brief) return;
+  const choice = brief.proposal;
+  const selected = brief.options.find(row => row.plan_id === choice?.plan_id);
+  byId("pilot-title").textContent = selected ? "Groq pilot proposal" : "No pilot selected";
+  byId("pilot-split").textContent = selected ?
+    (100 - selected.large_percent) + "% on 20B · " + selected.large_percent + "% on 120B" :
+    "Cost comparison only";
+  byId("pilot-reason").textContent = choice?.rationale || "No validated recommendation is available.";
+  byId("pilot-gate-title").hidden = !choice;
+  byId("pilot-gate").textContent = choice?.quality_gate || "";
+  byId("pilot-cap").textContent = "$" + brief.monthly_budget + " budget · 10% reserve · $" +
+    brief.spending_cap + " spending cap";
+  const rows = byId("pilot-options");
+  rows.replaceChildren();
+  for (const option of brief.options) {
+    const row = document.createElement("tr");
+    const decision = option === selected ? "Proposed" : option.eligible ? "Fits" : "Over cap";
+    if (option === selected) row.className = "proposed";
+    row.append(element("td", option.queues), element("td", option.large_percent + "%"),
+      element("td", "$" + option.monthly_usd), element("td", decision));
+    rows.append(row);
+  }
+}
+
+function showInterview(brief) {
+  byId("interview-brief").hidden = !brief;
+  if (!brief) return;
+  const choice = brief.choice;
+  const selected = brief.options.find(row => row.plan_id === choice?.plan_id) || brief.options[0];
+  const other = brief.options.find(row => row !== selected);
+  byId("interview-headline").textContent = "Two interviews. No after-hours calls.";
+  byId("meeting-date").textContent = brief.day;
+  byId("panel-overlap").textContent = "The three offices share " + brief.overlap_minutes +
+    " minutes of working time. Split the hour into two 30-minute conversations.";
+  byId("schedule-title").textContent = (choice ? "Recommended" : "Option one") + " · " +
+    (selected.plan_id === "compact" ? "Shorter wait" : "Extra preparation time");
+  const slots = byId("meeting-slots");
+  slots.replaceChildren();
+  for (const [team, candidate, local] of [
+    ["Bengaluru", selected.london_first, selected.bengaluru],
+    ["New York", selected.london_second, selected.new_york],
+  ]) {
+    const line = element("div", "");
+    line.append(element("strong", candidate + " London"), element("span", local + " " + team));
+    slots.append(line);
+  }
+  byId("meeting-reason").textContent = choice?.rationale || "Calculated times only. No Groq recommendation available.";
+  byId("invitation").textContent = brief.draft || "No invitation was generated.";
+  byId("other-schedule").open = false;
+  byId("alternative").textContent = other.london_first + " London (" + other.bengaluru + " Bengaluru) and " +
+    other.london_second + " London (" + other.new_york + " New York).";
+}
+
 function showResult(result) {
+  showInterview(result.interview_brief);
+  showSupport(result.support_brief);
   showVerification(result);
   setStatus(result.workflow_status);
+  if (result.model_call_count === 0 && result.workflow_status === "SUCCESS") {
+    byId("route-title").textContent = "Local extraction";
+    byId("route-note").textContent = "Verified the requested records directly from the captured page. No model calls were needed.";
+  }
   if (result.worker_results?.length) {
     for (const item of result.worker_results) {
       const w = workers.get(item.task_id);
@@ -288,6 +419,7 @@ function showResult(result) {
   showList("missing", result.missing_requirements);
   showList("sources", [...new Set(result.evidence.map(e => e.source_url).filter(Boolean))], true);
   byId("details").hidden = false;
+  presentResults(result.termination_reason, result.claims, result.citations);
 }
 
 function usd(value) {
@@ -351,7 +483,7 @@ async function consume(stream, onEvent) {
 
 async function execute(event) {
   event.preventDefault();
-  if (controller || !ready || !input.value.trim()) return;
+  if (controller || !canExecute() || !input.value.trim()) return;
   invalidatePlan();
   byId("usage").hidden = true;
   byId("verification").hidden = true;
@@ -374,13 +506,15 @@ async function execute(event) {
   for (const id of ["models", "tools", "evidence"]) byId(id).textContent = "0";
   try {
     const response = await fetch("/api/v1/runs/stream", {
-      method: "POST", headers: {"Content-Type": "application/json"},
+      method: "POST", headers: executionHeaders(),
+      credentials: "omit", cache: "no-store", redirect: "error",
       body: payload(), signal: controller.signal,
     });
     if (!response.ok) {
       const {error} = await response.json();
       setStatus("FAILED");
       byId("report").textContent = error.message;
+      presentResults(error.message);
       return;
     }
     await consume(response.body, event => {
@@ -418,6 +552,7 @@ async function execute(event) {
     }
     if (workers.size > 1) renderWorkers();
     byId("report").textContent = stopped ? "Request cancelled." : "The run ended without a final response.";
+    presentResults(byId("report").textContent);
   } finally {
     clearInterval(timer);
     controller = null;
@@ -431,6 +566,18 @@ async function configure() {
     if (!response.ok) throw new Error();
     const config = await response.json();
     ready = config.ready;
+    interviewExample = config.interview_example || "";
+    byId("interview-example").hidden = !interviewExample;
+    supportExample = config.support_example || "";
+    byId("support-example").hidden = !supportExample;
+    if (config.run_key_available) {
+      runProvider = config.provider;
+      byId("key-group").hidden = false;
+      const name = runProvider === "groq" ? "Groq" : "OpenAI";
+      byId("key-label").textContent = name + " API key" + (ready ? " · Optional" : " · Required for model tasks");
+      byId("key-help").textContent = (ready ? "Leave blank to use your saved key. " : "Analyze without a key. ") +
+        "Use your own " + name + " key with available quota. Cleared on submit. Provider charges may apply.";
+    }
     if (config.pricing_invalid) byId("pricing-note").textContent = "Pricing file invalid. Estimates unavailable.";
     else if (!config.pricing_available) byId("pricing-note").textContent = "No rates configured for active models.";
     byId("privacy").textContent = config.persistence_enabled ?
@@ -439,11 +586,11 @@ async function configure() {
     input.maxLength = config.max_objective_length;
     byId("provider").dataset.ready = String(ready);
     byId("provider").textContent = (config.provider || "Provider").toUpperCase() +
-      (ready ? " · Locally configured" : " · Setup required");
+      (ready ? " · Locally configured" : runProvider ? " · Examples available" : " · Setup required");
     byId("model").textContent = config.model || "Model unavailable";
     byId("profile-count").textContent = config.single_model ? "Single model · No fallback" :
       (config.configured_profiles || 0) + " configured profiles";
-    if (!ready) notice("Check /ready for missing local requirements, then refresh.");
+    if (!ready && !runProvider) notice("Check /ready for missing local requirements, then refresh.");
   } catch {
     byId("provider").textContent = "Configuration unavailable";
     notice("Could not load the runtime settings. Refresh to retry.");
@@ -451,15 +598,28 @@ async function configure() {
   updateControls();
 }
 
+runKey.addEventListener("keydown", event => {
+  if (event.key === "Enter") event.preventDefault();
+});
+runKey.addEventListener("input", () => {
+  notice(runKey.value && !canExecute() ? "Use a key without spaces, up to 512 characters." : "");
+  updateControls();
+});
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => { runKey.value = ""; });
 input.addEventListener("input", invalidatePlan);
 mode.addEventListener("change", invalidatePlan);
 parallelism.addEventListener("change", invalidatePlan);
 byId("analyze").addEventListener("click", analyze);
-examples.forEach(button => button.addEventListener("click", () => {
-  input.value = button.dataset.example;
+byId("support-example").addEventListener("click", () => {
+  input.value = supportExample;
   input.focus();
   invalidatePlan();
-}));
+});
+byId("interview-example").addEventListener("click", () => {
+  input.value = interviewExample.split("\n")[0];
+  input.focus();
+  invalidatePlan();
+});
 byId("workflow").addEventListener("submit", execute);
 byId("stop").addEventListener("click", () => controller?.abort());
 configure();
@@ -478,6 +638,10 @@ async function request(path, options = {}) {
 
 for (const view of ["workspace", "archive", "analytics", "benchmarks"]) {
   byId("open-" + view).addEventListener("click", () => {
+    if (view !== "workspace") {
+      runKey.value = "";
+      updateControls();
+    }
     for (const name of ["workspace", "archive", "analytics", "benchmarks"]) {
       byId(name).hidden = view !== name;
       byId("open-" + name).ariaPressed = String(view === name);
@@ -509,7 +673,7 @@ async function loadPage(number) {
     const data = await request("history?" + query);
     if (current !== historyRequest) return;
     page = data.page;
-    note.textContent = data.total ? data.total + " executions · page " + page : "No recorded executions match these filters.";
+    note.textContent = data.total ? data.total + " executions · page " + page : "No recorded executions match these filters. Run a task or broaden the filters. Previews are never recorded.";
     byId("previous").disabled = page <= 1;
     byId("next").disabled = page * data.page_size >= data.total;
     byId("runs-table").hidden = !data.items.length;
@@ -604,7 +768,7 @@ async function analytics() {
     const [overview, models, agents, groups, trends] = await Promise.all(
       ["overview", "models", "agents", "strategies", "trends"].map(name => request("analytics/" + name)));
     if (!overview.total_executions) {
-      note.textContent = "No history yet. Recorded runs will appear here.";
+      note.textContent = "No history yet. After a recorded run, return here to review outcomes, duration and model usage.";
       return;
     }
     const v = overview.verification;
@@ -728,7 +892,7 @@ async function loadBenchmarks() {
     const entries = await request("benchmarks");
     if (token !== benchmarkRequest) return;
     if (!entries.length) {
-      benchmarkNote.textContent = "No completed benchmark reports. Start an offline campaign with the local CLI.";
+      benchmarkNote.textContent = "No completed reports on this device. Follow Controlled evaluation in the README to generate an offline report, then select Refresh.";
       return;
     }
     for (const entry of entries) {

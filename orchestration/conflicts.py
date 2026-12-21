@@ -51,9 +51,12 @@ def parse_fact(text: str, subject_hint: str = "") -> Fact | None:
     for kind, pattern in _CONTEXT.items():
         if kind == "PLAN_CONTEXT" and re.match(pattern, value):
             continue
-        if kind == "VERSION_CONTEXT" and re.search(r"supports? (?:v|version )\d", value):
+        if kind == "VERSION_CONTEXT" and re.search(r"(?:supports?|is) (?:v|version )\d", value):
             continue
         for token in re.findall(pattern, value):
+            token = token.replace("version ", "v")
+            if kind == "REGIONAL_CONTEXT":
+                token = token.removeprefix("in ").removeprefix("for ")
             context.append((kind, token))
         value = re.sub(pattern, " ", value)
     match = _VERB.fullmatch(" ".join(value.split()))
@@ -62,10 +65,13 @@ def parse_fact(text: str, subject_hint: str = "") -> Fact | None:
     subject, negative, verb, body = match.groups()
     if subject in {"subscription", "plan", "it"} and subject_hint:
         subject = subject_hint
-    period = " ".join(_PERIOD.findall(body))
+    periods = {"yearly": "per year", "annually": "per year", "monthly": "per month",
+               "daily": "per day", "weekly": "per week"}
+    period = " ".join(periods.get(p, p) for p in _PERIOD.findall(body))
     unit = " ".join(_UNITS.findall(body))
     qualifier = " ".join(re.findall(r"\b(?:up to|at least|at most|more than|less than|over|under|"
                                     r"per workspace|per user|per seat|per account)\b|[<>]=?", body))
+    body = re.sub(r"\s*percent\b", "%", body)
     numbers = NUMBER.findall(body)
     if "released" in verb or "launches" in verb or "release date" in subject:
         metric, result = "release date", body
@@ -79,12 +85,13 @@ def parse_fact(text: str, subject_hint: str = "") -> Fact | None:
             metric = "availability"
         result = "no" if NEGATION.search(body) else "yes"
     elif re.match(r"^(?:v|version )\d", body):
-        metric, result = "supported version", body
+        metric, result = "supported version", body.replace("version ", "v")
     elif numbers:
         if len(numbers) == 1:
             metric = NUMBER.sub("", _UNITS.sub("", _PERIOD.sub("", body)))
             metric = " ".join(re.sub(r"\b(?:per workspace|per user|per seat|per account|up to|at least|"
                                      r"at most|over|under)\b", "", metric).split()) or "value"
+            unit += "%" if numbers[0].endswith("%") else ""
             result = numbers[0]
         else:
             return None
@@ -95,8 +102,20 @@ def parse_fact(text: str, subject_hint: str = "") -> Fact | None:
     return Fact(subject, metric, result, tuple(context), unit, period, qualifier)
 
 
+def identity(fact: Fact) -> tuple[str, str]:
+    return fact.subject.removeprefix("product "), fact.metric
+
+
+def normalize_numbers(value: str) -> str:
+    def decimal(match: re.Match) -> str:
+        integer, _, fraction = match[0].replace(",", "").partition(".")
+        return (integer + "." + fraction.rstrip("0")).rstrip(".")
+
+    return re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", decimal, value)
+
+
 def difference(left: Fact, right: Fact) -> str | None:
-    if (left.subject, left.metric) != (right.subject, right.metric):
+    if identity(left) != identity(right):
         return None
     if left.context != right.context:
         a, b = dict(left.context), dict(right.context)
@@ -109,6 +128,9 @@ def difference(left: Fact, right: Fact) -> str | None:
         return "AMBIGUOUS"
     if left.value == right.value:
         return "MATCH"
+    if left.metric not in {"release date", "supported version"}:
+        if normalize_numbers(left.value) == normalize_numbers(right.value):
+            return "MATCH"
     if left.metric == "release date":
         return "RELEASE_DATE"
     if left.metric == "supported version":
@@ -136,7 +158,7 @@ def detect_conflicts(
             if fact and sentence not in seen:
                 seen.add(sentence)
                 by_source.setdefault(item["evidence_id"], []).append((item, sentence, fact))
-                by_metric.setdefault((fact.subject, fact.metric), []).append((item, sentence, fact))
+                by_metric.setdefault(identity(fact), []).append((item, sentence, fact))
                 if not hint:
                     hint = fact.subject
     conflicts = {}
@@ -148,15 +170,15 @@ def detect_conflicts(
         for item, sentence, left in cited:
             if not any(normalize(q) in normalize(sentence) for q in claim.supporting_quotes):
                 continue
-            if proposed and (proposed.subject, proposed.metric) != (left.subject, left.metric):
+            if proposed and identity(proposed) != identity(left):
                 continue
-            for other, opposing, right in by_metric[left.subject, left.metric]:
+            for other, opposing, right in by_metric[identity(left)]:
                 if other["source_url"] == item["source_url"]:
                     continue
                 kind = difference(left, right)
                 if kind == "MATCH":
                     continue
-                key = (left.subject, left.metric, kind, tuple(sorted((item["evidence_id"], other["evidence_id"]))))
+                key = (identity(left), kind, tuple(sorted((item["evidence_id"], other["evidence_id"]))))
                 contextual = kind.endswith("_CONTEXT")
                 if key not in conflicts:
                     conflict = Conflict(

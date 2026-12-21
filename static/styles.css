@@ -15,16 +15,16 @@ body, h1, h2, h3, h4, p, dl, dd, ol, pre { margin: 0 }
 [hidden] { display: none !important }
 svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round }
 .wrap { width: min(1140px, 92%); margin: auto }
-header { border-bottom: 1px solid var(--line) }
+header { border-bottom: 1px solid var(--line); background: #0f151f }
 .bar, .brand, .intro, .examples, .timeline-heading, .actions, h3, a, button { display: flex; align-items: center; gap: 10px }
 .bar, .intro, .timeline-heading { justify-content: space-between }
-.bar { padding: 18px 0 }
+.bar { min-height: 72px; flex-wrap: wrap }
 .logo { color: var(--accent); width: 34px; height: 34px; stroke-width: 2.7 }
 h1 { font-size: 1.2rem; letter-spacing: -.45px }
 h1 span, p, dt, .examples, small, pre, code, summary { color: var(--soft) }
 a { display: inline-flex; color: var(--accent); text-decoration: none; gap: 4px; font-size: .93rem }
 a:hover { text-decoration: underline }
-.intro { margin: 36px 0 26px; flex-wrap: wrap }
+.intro { margin: 28px 0 22px; flex-wrap: wrap }
 h2 { font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.9px; margin-bottom: 5px }
 h3 { font-size: 1.06rem; letter-spacing: -.2px }
 h3 svg { color: var(--accent) }
@@ -34,17 +34,26 @@ h4 { margin: 18px 0 3px }
 code { font-size: .86rem }
 .grid { display: grid; gap: 18px; grid-template-columns: 1fr 1fr }
 .panel { min-width: 0; background: var(--surface); padding: 23px; border-radius: 14px; border: 1px solid var(--line) }
-.input { position: relative; margin-top: 20px }
-textarea { display: block; width: 100%; height: 146px; min-height: 110px; resize: vertical; background: #0c121c; border: 1px solid #324155; border-radius: 9px; padding: 14px 15px 30px; font: inherit; color: inherit }
+.input { position: relative; margin-top: 15px }
+textarea { display: block; width: 100%; height: 114px; min-height: 110px; resize: vertical; background: #0c121c; border: 1px solid #324155; border-radius: 9px; padding: 14px 15px 30px; font: inherit; color: inherit }
 textarea::placeholder { color: #94a3ba }
-small { position: absolute; right: 16px; bottom: 8px; background: #0c121c; font-variant-numeric: tabular-nums }
+.input small { position: absolute; right: 16px; bottom: 8px; background: #0c121c; font-variant-numeric: tabular-nums }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
-.examples { margin: 14px 0 22px; flex-wrap: wrap; gap: 7px; font-size: .85rem }
+.examples { margin: 11px 0 17px; flex-wrap: wrap; gap: 7px; font-size: .85rem }
 button { justify-content: center; cursor: pointer; border: 1px solid #354358; background: #1b2534; border-radius: 8px; color: var(--ink); padding: 11px 18px; font: inherit; font-weight: 600 }
 .examples button { border-radius: 20px; padding: 4px 11px; font-weight: 500 }
 button:enabled:hover { filter: brightness(1.18); border-color: var(--accent) }
 button:disabled { opacity: .52; cursor: not-allowed }
 .primary { flex: 1; color: #082724; background: var(--accent); border-color: transparent }
+.settings { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; margin-bottom: 16px }
+.settings .mode, #key-group { display: grid; gap: 6px; margin: 0; font-size: .9rem; color: var(--soft) }
+.settings .mode select, #run-key { min-width: 0; width: 100%; padding: 10px 12px; background: #0c121c; color: var(--ink); border: 1px solid #324155; border-radius: 8px; font: inherit }
+#run-key::placeholder { color: #95a6bd }
+#key-help { font-size: .82rem; line-height: 1.5 }
+#notice { margin-top: 10px }
+.actions { margin-top: 19px; flex-wrap: wrap }
+.actions button { padding: 11px 15px; font-size: .93rem; white-space: nowrap }
+#analyze { flex: .8; color: var(--accent); border-color: #315456; background: #14292d }
 .actions svg { fill: currentColor; width: 16px }
 #stop:enabled, #notice { color: #ffa3aa }
 #notice { font-size: .9rem; margin-bottom: 12px }
@@ -75,6 +84,7 @@ button:disabled { opacity: .52; cursor: not-allowed }
 #workers [data-state="RUNNING"] strong { color: #9cc8ff }
 #workers [data-state="incomplete"] strong { color: #ffb38d }
 .table-scroll { overflow-x: auto }
+#routing .table-scroll:has(#routes:empty) { display: none }
 table { margin-top: 14px; border-collapse: collapse; width: 100%; font-size: .92rem }
 th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; min-width: 105px }
 td:first-child { text-transform: capitalize; color: var(--accent) }
@@ -95,10 +105,21 @@ td:last-child { min-width: 205px }
 #conflicts article { border-left: 3px solid var(--line); margin-top: 10px; padding-left: 14px }
 .usage { justify-content: space-between; margin-bottom: 0 }
 .usage dd { font-size: 1.14rem }
-.timeline { height: 328px; overflow: auto; margin-top: 15px }
+.activity { display: flex; flex-direction: column; min-height: 0 }
+@media (min-width: 801px) { .activity { contain: size; min-height: 390px } }
+.timeline { height: 0; flex: 1; min-height: 300px; overflow: auto; margin-top: 15px }
 #empty { height: 100%; display: grid; align-content: center; justify-items: center; gap: 6px; text-align: center; font-size: .92rem }
-#empty svg { width: 160px; height: 66px; color: #486376; margin-bottom: 12px }
-#empty circle { fill: #133736; stroke: var(--accent) }
+#empty {
+  background: radial-gradient(ellipse, #14313980, transparent 72%), radial-gradient(#293444 1px, transparent 1px) center / 18px 18px;
+  border: 1px solid #253343; border-radius: 10px; padding: 14px 8px;
+}
+#empty strong { font-size: 1.12rem }
+#empty p { max-width: 345px; margin: 0 8px }
+.flow { display: flex; width: min(100%, 400px); margin-bottom: 26px; font-size: .8rem; color: #c8d5e6 }
+.flow div { position: relative; display: grid; flex: 1; justify-items: center; gap: 9px }
+.flow div + div::before { content: ""; width: calc(100% - 52px); position: absolute; right: calc(50% + 26px); top: 26px; border-top: 1px dashed #579990 }
+.flow svg { stroke-width: 1.6; color: var(--accent); background: #153337; width: 52px; height: 52px; border: 1px solid #316365; padding: 12px; border-radius: 15px }
+.flow div:last-child svg { color: #b5c8ff; border-color: #485881; background: #202e4d }
 ol { padding: 0; list-style: none; font-size: .9rem }
 ol li { padding: 10px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
 li strong { color: var(--accent); margin-right: 9px; text-transform: capitalize }
@@ -109,7 +130,38 @@ li time { font: .8rem monospace; color: var(--soft); margin-right: 12px }
 .metrics div:first-child { border: 0 }
 dt { font-size: .9rem }
 dd { font-size: 1.48rem; font-weight: 600; font-variant-numeric: tabular-nums }
-.report { margin-bottom: 48px; overflow-wrap: anywhere }
+#workspace { padding-bottom: 38px }
+.report { scroll-margin-block: 16px; overflow-wrap: anywhere; border-color: #325453 }
+#local-note, #result-summary { color: var(--soft); font-size: .92rem; margin: 8px 0 14px }
+#local-note, #support-example, #support-note { color: var(--accent) }
+#interview-example, #interview-note, #meeting-date { color: var(--accent) }
+#interview-example { background: #14292d; border-color: #315456 }
+#interview-note, #panel-overlap, #interview-brief .assumptions { margin: 10px 0 16px; font-size: .91rem }
+.meeting-heading { background: transparent; border: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+.meeting-heading h4 { margin: 0; font-size: 1.3rem }
+#meeting-date { font-size: .94rem; font-weight: 600 }
+#meeting-slots { margin: 14px 0; display: grid; gap: 9px; font-size: .93rem }
+#meeting-slots div { display: flex; gap: 6px; justify-content: space-between; flex-wrap: wrap; background: #14292d; padding: 12px; border-radius: 8px; font-variant-numeric: tabular-nums }
+#meeting-slots strong { color: var(--accent) }
+#invitation { white-space: pre-line; color: var(--ink) }
+#alternative { margin-top: 10px }
+#support-example { background: #14292d; border-color: #315456 }
+#support-note { margin: 8px 0 14px; font-size: .9rem }
+.pilot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 24px }
+.pilot-grid > div { padding: 18px; background: #0c121c; border: 1px solid var(--line); border-radius: 12px; min-width: 0 }
+.pilot-grid h4 { margin: 0 0 8px }
+.pilot-grid p { line-height: 1.55; overflow-wrap: anywhere }
+#pilot-split { color: var(--accent); font-size: 1.2rem; font-weight: 600; margin: 8px 0 }
+#pilot-gate-title { margin-top: 18px }
+#support-brief .assumptions { font-size: .88rem; margin: 14px 0 20px }
+.pilot-grid th, .pilot-grid td { min-width: 62px; padding: 10px 5px; font-variant-numeric: tabular-nums }
+.pilot-grid td:first-child { color: var(--ink); text-transform: none }
+.pilot-grid .proposed td { background: #153337; color: var(--accent); font-weight: 600 }
+#findings { display: grid; gap: 10px; margin-top: 12px }
+#findings li { padding: 14px 16px; background: #0c121c; border: 1px solid var(--line); border-radius: 9px; font-size: 1rem }
+#findings p { color: var(--ink); margin-bottom: 6px; white-space: pre-wrap }
+#findings a { margin-right: 12px; font-size: .87rem; overflow-wrap: anywhere; max-width: 100% }
+#findings li:last-child { border-bottom: 1px solid var(--line) }
 pre { white-space: pre-wrap; margin: 16px 0; font: inherit }
 .report ul { margin: 0; padding-left: 18px }
 details { margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--line) }
@@ -125,22 +177,42 @@ summary { cursor: pointer; font-weight: 600; font-size: .92rem }
   h1 { font-size: 1rem }
   .brand { gap: 6px }
   .logo { width: 26px }
-  .timeline { height: 210px }
+  .timeline { height: 320px; flex: none }
   .actions button { padding: 11px }
 }
 @media (max-width: 430px) {
   .intro { display: block }
   .runtime { margin-top: 12px }
   .timeline-heading { flex-wrap: wrap }
-  .bar a { font-size: .8rem; white-space: nowrap }
   .brand span { display: block }
 }
 
-nav { display: flex; gap: 6px; padding-top: 20px; flex-wrap: wrap }
-nav button { font-size: .91rem; padding: 8px 14px; background: transparent; color: var(--soft); border-color: transparent }
-nav [aria-pressed="true"] { color: var(--accent); background: #122829; border-color: #21524f }
+nav { display: flex; align-self: stretch; gap: 14px }
+nav button { font-size: .94rem; padding: 12px 9px; background: transparent; color: var(--soft); border: 0; border-radius: 0; border-bottom: 2px solid transparent }
+nav [aria-pressed="true"] { color: var(--accent); border-color: currentColor }
+@media (max-width: 960px) {
+  .bar { padding-top: 12px; gap: 6px }
+  nav { order: 3; width: 100%; justify-content: space-between; gap: 0; flex-wrap: wrap }
+  nav button { padding: 12px 2px; font-size: clamp(.75rem, 3.25vw, .94rem) }
+}
+@media (max-width: 480px) {
+  .flow { font-size: .7rem; flex-wrap: wrap; row-gap: 8px }
+  .flow svg { width: 44px; height: 44px; padding: 10px }
+  .flow div + div::before { top: 22px; right: calc(50% + 22px); width: calc(100% - 44px) }
+  .actions button { padding: 11px 7px; font-size: .86rem }
+  .settings { gap: 8px }
+  .examples { gap: 5px }
+  .examples button { padding: 5px 8px }
+}
 #filters label { display: grid; gap: 5px; flex: 1 1 130px }
-#filters { align-items: end }
+#filters { align-items: end; margin-bottom: 20px }
+#filters select { width: 100%; min-width: 0; height: 40px }
+#filters button { height: 40px }
+#archive .panel > .mode { margin-bottom: 0 }
+#analytics-note, #benchmark-note { background: var(--surface); padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px }
+#analytics-note:empty, #benchmark-note:empty { display: none }
+#analytics, #archive, #benchmarks { padding-bottom: 40px }
+#archive-note, #analytics-note { overflow-wrap: anywhere }
 #filters input { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; font: inherit; padding: 9px; min-width: 0; color-scheme: dark }
 #records td { min-width: 88px; font-size: .83rem }
 #records td:nth-child(2) { min-width: 145px }
@@ -157,7 +229,7 @@ nav [aria-pressed="true"] { color: var(--accent); background: #122829; border-co
 #run-detail pre { max-height: 420px; overflow: auto }
 
 #experiment { min-width: 0 }
-#benchmark-note { color: var(--accent); overflow-wrap: anywhere; margin-bottom: 16px }
+#benchmark-note { color: var(--soft); overflow-wrap: anywhere; margin-bottom: 16px }
 #benchmark-results .panel { margin: 14px 0 }
 #benchmark-results p { margin-top: 10px; overflow-wrap: anywhere }
 #benchmark-results td:first-child { text-transform: none }

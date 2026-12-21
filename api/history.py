@@ -14,7 +14,7 @@ from orchestration.router import Mode, Strategy
 from orchestration.state import ExecutionType, WorkflowStatus
 from storage.repository import Repository
 
-from .dependencies import ApiError
+from .dependencies import ApiError, local_request
 from .schemas import ErrorResponse
 
 router = APIRouter(prefix="/api/v1", tags=["Local history and analytics"],
@@ -47,10 +47,7 @@ class HistoryQuery(Dates):
 
 async def local_only(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    origin = request.headers.get("origin")
-    if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
-            or request.url.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or (origin and origin != str(request.base_url).rstrip("/"))):
+    if not local_request(request):
         raise ApiError(403, "LOCAL_ONLY", "History requires same-origin local access.")
 
 

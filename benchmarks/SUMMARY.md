@@ -49,3 +49,61 @@ Other overlapping failure labels included missing sources (11), missing facts (7
 ```
 
 The default output directory is private. The full comparison excludes smoke runs and regression tests. Timing varies by machine and load. Neither a real-browser nor a live-model population is represented here.
+
+## Phase 07.5 · OFFLINE SIMULATION · development only
+
+Keep the preceding 100-task figures separate. The original experiment was `953a1466606e4acc985eca9004f4ecd9`. The [matched development protocol](README.md#phase-075-paired-protocol) used `25f1d9a3c67447949314e4880cec8f29` → `1d14e102334b43f3979efccad27f4220` with identical controls, seed 42, one repetition and 60-second deadlines.
+
+| Metric per profile | Fixed sequential | Adaptive sequential | Adaptive parallel |
+| --- | ---: | ---: | ---: |
+| Independently correct | 61 → 83 | 61 → 83 | 61 → 83 |
+| Workflow SUCCESS | 74 → 75 | 74 → 75 | 74 → 75 |
+| False successes | 16/74 → 0/75 | 16/74 → 0/75 | 16/74 → 0/75 |
+| False success rate | 21.62% → 0% | 21.62% → 0% | 21.62% → 0% |
+| Fact precision | 88.46% → 100% | 88.46% → 100% | 88.46% → 100% |
+| Fact recall | 96.50% → 100% | 96.50% → 100% | 96.50% → 100% |
+| Fact F1 | 92.31% → 100% | 92.31% → 100% | 92.31% → 100% |
+| Structured F1 | 100% → 100% | 100% → 100% | 100% → 100% |
+| Citation correctness | 156/156 → 143/143 | 156/156 → 143/143 | 156/156 → 143/143 |
+| Unsupported published | 0/156 → 0/143 | 0/156 → 0/143 | 0/156 → 0/143 |
+| Conflict precision | 5/5 → 7/7 | 5/5 → 7/7 | 5/5 → 7/7 |
+| Conflict recall | 62.50% → 87.50% | 62.50% → 87.50% | 62.50% → 87.50% |
+| Conflict F1 | 76.92% → 93.33% | 76.92% → 93.33% | 76.92% → 93.33% |
+| Correct abstentions | 3/8 → 8/8 | 3/8 → 8/8 | 3/8 → 8/8 |
+| Incorrect abstentions | 0/76 → 0/76 | 0/76 → 0/76 | 0/76 → 0/76 |
+| Requirement coverage | 91.82% → 99.37% | 91.82% → 99.37% | 91.82% → 99.37% |
+| Simulated model calls | 86 → 86 | 86 → 86 | 86 → 86 |
+| Tool calls | 167 → 175 | 167 → 175 | 167 → 175 |
+| Fictional USD subtotal | 0.015743 → 0.016249 | 0.015743 → 0.016249 | 0.015743 → 0.016249 |
+| Median workflow ms | 133.54 → 133.42 | 130.03 → 127.68 | 123.40 → 121.54 |
+| P95 workflow ms | 226.24 → 239.08 | 217.74 → 183.86 | 223.45 → 260.39 |
+
+Each profile had 84 paired tasks. **22 gained, 61 retained, 0 regressed, 1 still incorrect**. Correctness rose from 72.62% to 98.81%. Answerable cases retained one review and zero incorrect abstentions. The eight correct PARTIAL abstentions count toward independent correctness. Facts matched 138/143 then 143/143, with 156 then 143 published. Requirements matched 146/159 then 158/159. Conflict recall rose from 5/8 to 7/8. The two simulated identities share the same extractor. The three profiles are repeated conditions on the same tasks.
+
+Extra source collection increased tool calls and the simulated subtotal by $0.000506 per profile. Fixed and parallel P95 worsened. The optimized simulator measured a 1.83× ratio of summed sequential to parallel collection durations across 34 eligible matched successes. The mean paired end-to-end difference was +4.50 ms parallel minus sequential on 75 successes. These are descriptive measurements with simulated delays, one repetition and uncontrolled host load.
+
+The remaining failure was a transfer-related objective that required human review. The literal extractor still proposes distractors. Deterministic verification filters off-topic facts from published findings. Scoring and labels are unchanged.
+
+## REAL LOCAL BROWSER + SIMULATED MODEL
+
+All seven distinct development cases passed independent grading after the adapter fix. The separate title check passed against a synthetic page. Six development cases returned SUCCESS and one correctly returned PARTIAL. A disagreement request succeeded by identifying both conflicting values. No external websites or live models were used.
+
+| Two-source timing in ms | Sequential | Parallel |
+| --- | ---: | ---: |
+| MCP initialization | 779.10 | 878.79 |
+| Browser startup proxy | 1487.31 | 1988.32 |
+| Navigation | 177.22 | 352.54 |
+| Snapshot extraction | 19.50 | 26.61 |
+| Session teardown | 738.89 | 879.59 |
+| Collection | 6484.96 | 4278.63 |
+| Overall workflow | 6619.39 | 4398.35 |
+| Peak workers per trial | 1, 1 | 2, 2 |
+| Peak ready sessions per trial | 1, 1 | 2, 1 |
+
+The final S/P then P/S comparison used the same two sources, two workflows per condition, four sessions per condition and identical source-attributed evidence. Stage times are session medians. Startup includes the first tabs-list RPC. Collection and overall times are workflow medians. Both sources completed in every trial. Parallel collection overlapped startup and teardown, even when the ready intervals did not overlap. Individual stages were slower under contention. The sample is too small to predict general performance.
+
+The initial comparison missed one accessibility role and returned PARTIAL. The adapter now captures that text explicitly. A later assertion incorrectly assumed every pair of parallel sessions would be ready at the same instant. The table separates worker concurrency from readiness. Independent tab and storage probes passed, including timeout and cancellation cleanup.
+
+## Future live-model evaluation
+
+Only a credential-free three-task preview ran. Commercial pricing, provider quality, external browser behavior and invoice costs remain unverified.

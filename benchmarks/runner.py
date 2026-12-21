@@ -1,6 +1,8 @@
 """Serial campaign admission around the production async execution service."""
 
+import asyncio
 import hashlib
+import os
 import json
 import platform
 import random
@@ -18,7 +20,7 @@ from time import monotonic
 from uuid import uuid4
 
 from orchestration.config import ProviderConfig, WorkflowConfig, load_llm_config
-from orchestration.cost import CostPolicy
+from orchestration.cost import BudgetStop, CostPolicy, Ledger
 from orchestration.graph import build_orchestrator_graph, run_orchestrator_execution
 from orchestration.model_registry import ModelProfile, Registry, RoutingPolicy, load_registry
 from orchestration.pricing import Price, Prices, load_prices
@@ -31,6 +33,7 @@ from .dataset import PROFILES, ROOT, VERSION, Dataset
 MODES = {"offline": "OFFLINE SIMULATION", "local_browser": "LOCAL BROWSER INTEGRATION",
          "live_model": "LIVE MODEL EVALUATION"}
 RESULTS = ROOT / "results"
+FROZEN_CHECKSUM = "a25db8fcd325b8c7b1e11be3894f2b140e4ca8718e81f8f44247b1f7fb30b006"
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,8 @@ class Options:
     profile: str | None = None
     category: str | None = None
     difficulty: str | None = None
-    task_id: str | None = None
+    task_id: str | list[str] | None = None
+    groq_snapshot: bool = False
     limit: int | None = None
     repetitions: int | None = None
     seed: int = 42
@@ -52,6 +56,7 @@ class Options:
     resume: str | None = None
     dry_run: bool = False
     split: str = "all"
+    model_profile: str | None = None
 
 
 def plan(data, opts):
@@ -62,25 +67,39 @@ def plan(data, opts):
             or opts.max_seconds is not None and not 0 < opts.max_seconds <= 86400
             or opts.max_usd is not None and (not opts.max_usd.is_finite() or opts.max_usd < 0)):
         raise Blocked("Invalid campaign limits or profile.")
+    if opts.model_profile is not None and (
+        opts.mode != "live_model" or opts.profile != "fixed_sequential"
+        or not re.fullmatch(r"[\w.-]{1,64}", opts.model_profile)
+    ):
+        raise Blocked("Select a valid primary model profile for a fixed live pilot.")
+    if opts.groq_snapshot and (opts.mode != "live_model" or opts.profile != "fixed_sequential"
+                               or not opts.model_profile or not opts.max_usd):
+        raise Blocked("Groq snapshot requires a fixed live profile, primary model ID and positive strict USD cap.")
     if opts.mode == "live_model":
         if not all((opts.profile, opts.limit, opts.max_calls, opts.max_seconds, opts.repetitions)):
             raise Blocked("Live pilots require one profile, limit, repetitions, max-calls and max-seconds.")
         if not opts.dry_run and (not opts.authorize_live or opts.resume):
             raise Blocked("Live execution requires explicit authorization and a fresh campaign.")
-    tasks = [t for t in data.tasks if (not opts.task_id or t.task_id == opts.task_id)
+    selected = [opts.task_id] if isinstance(opts.task_id, str) else opts.task_id
+    tasks = [t for t in data.tasks if (not selected or t.task_id in selected)
              and (not opts.category or t.category == opts.category)
              and (not opts.difficulty or t.difficulty == opts.difficulty)
              and (opts.split == "all" or opts.split in t.tags)]
     rng = random.Random(opts.seed)
-    rng.shuffle(tasks)
+    if selected is not None:
+        if not selected or len(tasks) != len(selected) or opts.limit and len(selected) > opts.limit:
+            raise Blocked("Task IDs must be unique, applicable, within the limit and in the selected split.")
+        tasks.sort(key=lambda t: selected.index(t.task_id))
+    else:
+        rng.shuffle(tasks)
     trials = []
     for task in tasks[:opts.limit]:
         profiles = [opts.profile] if opts.profile else list(PROFILES[:3])
         for repetition in range(1, (opts.repetitions or 1) + 1):
             rng.shuffle(profiles)
             trials.extend((task, p, repetition) for p in profiles if p in task.applicable_execution_profiles)
-    if not trials:
-        raise Blocked("No applicable tasks.")
+    if not trials or selected and set(selected) != {t.task_id for t, _, _ in trials}:
+        raise Blocked("No applicable tasks or incompatible selection.")
     return trials
 
 
@@ -99,13 +118,34 @@ def configuration(opts):
         from orchestration.config import BrowserLimits
 
         settings = Settings.from_env()
-        registry = load_registry(load_llm_config())
+        if opts.groq_snapshot:
+            primary = load_llm_config(resolve_credentials=not opts.dry_run)
+            if (primary.provider, primary.model) != ("groq", "openai/gpt-oss-120b"):
+                raise Blocked("Configured provider or model does not match the Groq pricing snapshot.")
+            if not opts.dry_run and not primary.api_key:
+                raise Blocked("Groq credentials are unavailable.")
+            if os.getenv("GROQ_BASE_URL") or os.getenv("GROQ_API_BASE") or any(os.getenv(k, "").lower() in {"1", "true"} for k in (
+                "LANGSMITH_TRACING", "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING_V2",
+            )):
+                raise Blocked("The benchmark requires the standard Groq endpoint and tracing disabled.")
+            registry = load_registry(primary, primary_only=True, preview=opts.dry_run)
+        else:
+            registry = load_registry(load_llm_config())
         if not registry.profiles:
             raise Blocked("No configured model.")
-        prices = load_prices(settings.pricing_configuration_path)
+        if opts.model_profile and route(registry, opts.profile, opts.max_calls).profiles[0].profile_id != opts.model_profile:
+            raise Blocked("Configured primary model profile does not match the requested profile.")
+        prices = load_prices(ROOT/"groq-pricing.yaml" if opts.groq_snapshot else settings.pricing_configuration_path)
         policy = CostPolicy(**settings.model_dump(include=set(CostPolicy.model_fields)))
+        if opts.groq_snapshot:
+            policy = policy.model_copy(update={
+                "max_output_tokens_per_call": min(4096, policy.max_output_tokens_per_call or 4096),
+            })
+            registry = route(registry, opts.profile, opts.max_calls)
+        policy = budget(policy, opts.max_usd)
         limits = WorkflowConfig(**settings.model_dump(include=set(BrowserLimits.model_fields)),
                                 max_iterations=settings.max_iterations,
+                                require_complete_usage=policy.monetary_budget_enabled and policy.strict_cost_budget,
                                 deadline=min(settings.workflow_timeout, opts.timeout))
         return registry, prices, policy, limits
     models = tuple(ModelProfile(
@@ -151,6 +191,13 @@ def fingerprint(files):
     return hashlib.sha256(b"".join(p.read_bytes().replace(b"\r\n", b"\n") for p in sorted(files))).hexdigest()
 
 
+def routing_checksum(policy):
+    settings = policy.model_dump(mode="json")
+    for profile in settings["profiles"]:
+        profile["roles"] = sorted(profile["roles"])
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+
+
 def manifest_for(data, opts, trials, config):
     registry, prices, policy, limits = config
     revision, dirty = git_state()
@@ -167,15 +214,33 @@ def manifest_for(data, opts, trials, config):
         model_limits=dict(max_calls=min(24, registry.policy.max_model_calls),
                           verification_batches=registry.policy.max_verification_batches,
                           claims_per_batch=registry.policy.verification_batch_size),
-        routing_checksum=hashlib.sha256(registry.policy.model_dump_json().encode()).hexdigest(),
+        routing_checksum=routing_checksum(registry.policy),
         price_version=price_hash, pricing_versions=sorted({p.pricing_version or "unversioned" for p in prices.prices}),
-        workflow_limits=limits.model_dump(), policy=policy.model_dump(mode="json"),
+        workflow_limits=limits.model_dump(exclude=set() if opts.mode == "live_model" else {"require_complete_usage"}),
+        policy=policy.model_dump(mode="json"),
         max_calls=min(opts.max_calls or 24*len(trials), min(24, registry.policy.max_model_calls)*len(trials)),
         max_seconds=opts.max_seconds, max_usd=str(opts.max_usd) if opts.max_usd is not None else None,
         filters={key: getattr(opts, key) for key in ("category", "difficulty", "task_id", "limit", "split", "profile")},
         browser="simulated" if opts.mode == "offline" else "isolated local Playwright MCP",
-        provider="configured" if opts.mode == "live_model" else "simulated literal extractor",
+        provider=registry.primary if opts.mode == "live_model" else "simulated literal extractor",
+        **({"model_profile": opts.model_profile, "groq_snapshot": opts.groq_snapshot}
+           if opts.mode == "live_model" else {}),
     )
+
+
+def invocation_records(result):
+    steps = {s["details"]["invocation_id"]: s for s in result.execution_steps
+             if s["event_type"] == "model" and s.get("details", {}).get("invocation_id")}
+    records = []
+    for call in result.invocations:
+        step = steps[call.invocation_id]
+        details = step["details"]
+        records.append(dict(
+            call.model_dump(mode="json", exclude={"pricing_snapshot"}),
+            retry_index=details["retry_index"], parse_status=details["parse_status"],
+            error_category=step["error_category"],
+        ))
+    return records
 
 
 def measurements(result):
@@ -193,21 +258,39 @@ def measurements(result):
         reserved=str(result.budget_summary.reserved_usd), timeout=result.budget_summary.stop_cause == "EXECUTION_DEADLINE"
         or any(s["error_category"] in {"worker_timeout", "tool_timeout", "model_timeout"} and s["event_type"] == "failure"
                for s in result.execution_steps),
-        invocations=[c.model_dump(mode="json", exclude={"pricing_snapshot"}) for c in result.invocations],
+        invocations=invocation_records(result),
+        verification=result.verification_metrics.model_dump(),
+        browser_tool_ms=sum(s["duration_ms"] for s in result.execution_steps if s["event_type"] == "tool"),
         diagnostics=sorted({s["error_category"] for s in result.execution_steps if s["error_category"]}),
     )
 
 
-async def execute(task, pages, profile, registry, config, limits, policy, graph, recorder, origin, simulated):
+async def execute(task, pages, profile, registry, config, limits, policy, graph, recorder, origin, simulated,
+                  *, browser_factory=None):
+    if not simulated and not origin:
+        raise Blocked("Live inference requires an active fixture server.")
     selected = {scoring.ORIGIN + k: pages[k] for k in task.source_references}
     objective = task.objective + " Sources: " + " ".join(selected)
-    return await run_orchestrator_execution(
-        objective, compiled_graph=graph, registry=registry, config=limits,
+    capture_start = None
+    capture_ms = None
+
+    def measure(event):
+        nonlocal capture_start, capture_ms
+        if event["event_type"] == "execution_plan_created":
+            capture_start = monotonic()
+        if event["event_type"] == "evidence" and capture_start is not None and capture_ms is None:
+            capture_ms = round((monotonic() - capture_start)*1000, 3)
+
+    result = await run_orchestrator_execution(
+        objective, compiled_graph=graph, registry=registry, config=limits, on_event=measure,
         prices=config[1], cost_policy=policy, recorder=recorder,
         parallelism="parallel" if profile == "adaptive_parallel" else "sequential",
-        client_factory=partial(session, selected, task.fault, origin), isolated_sessions=True,
+        client_factory=partial(browser_factory or session, selected, task.fault, origin), isolated_sessions=True,
         profile_factory=(lambda _: SimulatedModel()) if simulated else None,
     )
+    if not simulated and result.collection_duration_ms is None:
+        result.collection_duration_ms = capture_ms
+    return result
 
 
 def unscored(label):
@@ -259,22 +342,84 @@ def initialize(db, manifest, resume):
     return manifest
 
 
+class TrialRecorder(Repository):
+    """Keep the final accounting snapshot if execution propagates cancellation."""
+
+    latest = None
+
+    async def finish(self, result, category=None):
+        self.latest = result
+        await super().finish(result, category)
+
+
+def snapshot_limits(config, opts, trials):
+    catalog, prices, policy, limits = config
+    profile, = catalog.profiles
+    rate = prices.lookup(profile.provider, profile.model)
+    try:
+        bound = Ledger("preview", prices, policy).bound(rate)
+    except BudgetStop:
+        raise Blocked("Strict benchmark pricing or enforceable token bounds unavailable.") from None
+    if bound > policy.max_estimated_cost_usd_per_run:
+        raise Blocked("Strict USD cap cannot reserve even one request.")
+    per_run = catalog.policy.max_model_calls
+    calls = min(opts.max_calls, per_run * len(trials))
+    return dict(provider=profile.provider, model=profile.model, model_profile=profile.profile_id,
+                max_calls=calls, workflow_call_ceiling=per_run, workflow_seconds=limits.deadline,
+                output_token_limit=policy.max_output_tokens_per_call, input_token_bound=rate.hard_input_token_limit,
+                max_retries=limits.max_retries, verification_batches=catalog.policy.max_verification_batches,
+                strict=True, commercial_pricing=rate.pricing_version, max_reservation_usd=str(bound),
+                workflow_usd=str(policy.max_estimated_cost_usd_per_run),
+                maximum_estimated_usd=str(min(opts.max_usd, calls*bound)),
+                authentication="unverified")
+
+
+def live_stop(row, strict):
+    for reason in ("configuration", "isolation", "browser_session", "discovery_error",
+                   "incompatible_model", "unexpected", "missing_tool", "model_error", "cancelled"):
+        if reason in row["diagnostics"]:
+            return reason
+    if row["stop_cause"] in {"TOKEN_LIMIT", "MONETARY_LIMIT", "ACCOUNTING_INCOMPLETE"}:
+        return row["stop_cause"]
+    if strict and (row["model_calls"] != len(row["invocations"]) or
+                   any(c["cost_status"] != "KNOWN" for c in row["invocations"])):
+        return "ACCOUNTING_INCOMPLETE"
+    return None
+
+
 async def run(opts, progress=print):
     from .reporting import report
 
+    campaign_start = monotonic()
     data = Dataset()
     trials = plan(data, opts)
+    if opts.mode == "live_model" and data.checksum != FROZEN_CHECKSUM:
+        raise Blocked("Live evaluation requires the frozen dataset.")
+    config = configuration(opts) if opts.groq_snapshot else None
+    snapshot = snapshot_limits(config, opts, trials) if config else {}
     if opts.dry_run:
-        return dict(mode=opts.mode, planned=dict(Counter(p for _, p, _ in trials)), repetitions=opts.repetitions or 1,
-                    tasks=len({t.task_id for t, _, _ in trials}), trials=len(trials),
-                    max_calls=min(opts.max_calls or 24*len(trials), 24*len(trials)),
-                    max_seconds=opts.max_seconds, max_usd=opts.max_usd)
+        live = opts.mode == "live_model"
+        ids = list(dict.fromkeys(t.task_id for t, _, _ in trials))
+        preview = dict(
+            mode=opts.mode, task_ids=ids, tasks=len(ids), trials=len(trials), repetitions=opts.repetitions or 1,
+            planned=dict(Counter(p for _, p, _ in trials)), max_calls=min(opts.max_calls or 24*len(trials), 24*len(trials)),
+            max_seconds=opts.max_seconds, max_usd=opts.max_usd, workflow_seconds=opts.timeout,
+            workflow_call_ceiling=min(opts.max_calls or 24, 24),
+            model_profile=opts.model_profile or ("configured at execution" if live else "simulated"),
+            commercial_pricing="unknown (not loaded)" if live else "not applicable",
+            prerequisites=["explicit authorization", "matching configured provider and credentials",
+                           "isolated local Playwright MCP and Chromium",
+                           "verified pricing and enforced token bounds for a USD cap"] if live else [],
+        )
+        return {**preview, **snapshot}
     if opts.mode != "offline":
         installed_mcp()
-    config = configuration(opts)
+    config = config or configuration(opts)
     catalog, prices, policy, limits = config
     budget(policy, opts.max_usd)
     manifest = manifest_for(data, opts, trials, config)
+    if snapshot:
+        manifest["snapshot"] = snapshot
     key = opts.resume or uuid4().hex
     manifest["experiment_id"] = key
     folder = experiment_path(opts.output_dir, key)
@@ -296,12 +441,13 @@ async def run(opts, progress=print):
             for r in rows:
                 funds = remaining_usd(funds, r)
         elapsed = db.execute("SELECT elapsed FROM campaign").fetchone()[0]
-        started = monotonic()
-        recorder = Repository(Path(temp)/"scratch.db")
+        started = campaign_start if opts.mode == "live_model" else monotonic()
+        recorder = TrialRecorder(Path(temp)/"scratch.db")
         graph = build_orchestrator_graph()
         await recorder.open()
         try:
-            async with (site(data.pages) if opts.mode != "offline" else nullcontext(None)) as origin:
+            pages = {slug: data.pages[slug] for task, _, _ in trials for slug in task.source_references}
+            async with (site(pages) if opts.mode != "offline" else nullcontext(None)) as origin:
                 for task, profile, repeat in trials:
                     identity = task.task_id, profile, repeat
                     if identity in completed:
@@ -318,6 +464,8 @@ async def run(opts, progress=print):
                                                      "worker_failures", "model_calls", "tool_calls", "retries",
                                                      "fallbacks", "escalations", "input_tokens", "output_tokens",
                                                      "total_tokens")))
+                    recorder.latest = None
+                    cancelled = False
                     try:
                         result = await execute(task, data.pages, profile, registry, config, current, budget(policy, funds),
                                                graph, recorder, origin, opts.mode != "live_model")
@@ -325,19 +473,36 @@ async def run(opts, progress=print):
                         score = scoring.grade(result, label, data.pages)
                         if not result.history_available:
                             score["errors"].append("harness_storage")
+                    except asyncio.CancelledError:
+                        if opts.mode != "live_model":
+                            raise
+                        cancelled = True
+                        score = unscored(label)
+                        score["errors"] = ["cancelled"]
+                        if recorder.latest is not None:
+                            measures = measurements(recorder.latest)
+                        measures.update(status="CANCELLED", diagnostics=["cancelled"])
                     except Exception:
                         score = unscored(label)
-                    row = dict(task_id=task.task_id, profile=profile, repetition=repeat, category=task.category,
+                    row = dict(experiment_id=key, task_id=task.task_id, profile=profile, repetition=repeat, category=task.category,
                                holdout="holdout" in task.tags, price_version=manifest["price_version"],
                                **score, **measures)
+                    if opts.mode == "live_model":
+                        row["campaign_stop"] = live_stop(row, current.require_complete_usage)
+                        row["timeout"] |= "model_timeout" in row["diagnostics"]
                     db.execute("INSERT INTO trials VALUES(?,?,?,?)", (*identity, json.dumps(row)))
                     db.execute("UPDATE campaign SET elapsed=?", (elapsed + monotonic()-started,))
                     db.commit()
                     rows.append(row)
+                    if cancelled:
+                        report(folder, manifest, rows)
+                        raise asyncio.CancelledError()
                     if "harness_error" in row["errors"] or "harness_storage" in row["errors"]:
                         break
                     calls_left -= result.model_call_count
                     funds = remaining_usd(funds, row)
+                    if row.get("campaign_stop"):
+                        break
                     if funds is not None and result.budget_summary.stop_cause in {"TOKEN_LIMIT", "MONETARY_LIMIT"}:
                         break
                     if len(rows) % 10 == 0 or len(rows) == len(trials):
