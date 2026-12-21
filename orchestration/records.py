@@ -141,7 +141,11 @@ def package_records(state: AgentState, targets: dict[str, str]) -> Verification:
         metrics.unique_source_count += 1
         text = item["content"]
         header = _PACKAGE_HEADER.search(text)
-        if not header or header[2].casefold() != package.casefold() or item["metadata"].get("truncated"):
+        if not header or header[2].casefold() != package.casefold():
+            continue
+        # A long README may be clipped after the complete heading and summary.
+        # If clipped, require the following snapshot node to prove the summary ended.
+        if item["metadata"].get("truncated") and not re.match(r"\n *- \w+", text[header.end():]):
             continue
         _, name, version, description = header.groups()
         quotes = [f"{name} {version}", description]

@@ -80,6 +80,7 @@ class VerificationConfig(BaseModel):
 
 
 class PublicConfig(CostPolicy):
+    hosted: bool = False
     interview_example: str | None = None
     support_example: str | None = None
     run_key_available: bool = False

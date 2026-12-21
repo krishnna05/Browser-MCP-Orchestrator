@@ -41,8 +41,12 @@ async def ready(request: Request, response: Response) -> Readiness:
 
 
 @router.get("/api/v1/config")
-async def config(request: Request) -> PublicConfig:
-    return request.app.state.runtime.public_config(local=local_request(request))
+async def config(request: Request, response: Response) -> PublicConfig:
+    runtime = request.app.state.runtime
+    if getattr(runtime, "hosted", False):
+        runtime.session_id(request, response)
+        return runtime.public_config(local=True).model_copy(update={"hosted": True})
+    return runtime.public_config(local=local_request(request))
 
 
 @router.post("/api/v1/routing/preview", responses={code: ERRORS[code] for code in (422, 503)})

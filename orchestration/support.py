@@ -36,6 +36,18 @@ def pilot_budget(objective: str) -> int | None:
 
 def prices(catalog: str, detail: str, model: str) -> tuple[str, str]:
     """Match one production row and the corresponding model's uncached pricing block."""
+    if catalog.startswith("HTML capture\n"):
+        rows = [row.split(" | ") for row in catalog.splitlines()]
+        values = [row[2] for row in rows if len(row) > 2 and row[0].endswith(" " + model)]
+        match = re.fullmatch(r"\$(\d+\.\d+) input \$(\d+\.\d+) output", values[0]) if len(values) == 1 else None
+        if not match or len(rows) < 3 or rows[2][2:3] != ["PRICE PER 1M TOKENS"]:
+            raise Failure("missing_evidence", "Production pricing was unavailable.")
+        rates = list(match.groups())
+        detail_lines = detail.splitlines()
+        actual = [v for k, v in zip(detail_lines, detail_lines[1:]) if k in ("Input", "Output")]
+        if detail_lines[:3] != ["HTML capture", model, "PRICING"] or actual != ["$" + v for v in rates]:
+            raise Failure("verification_failed", "The two published price sources did not agree.")
+        return tuple(rates)
     production = catalog.partition('- link "Production Models"')[2].split("- table ", 2)
     if len(production) < 2 or 'columnheader "PRICE PER 1M TOKENS"' not in production[1]:
         raise Failure("missing_evidence", "Groq production pricing units could not be verified.")

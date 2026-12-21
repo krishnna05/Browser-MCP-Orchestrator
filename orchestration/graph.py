@@ -246,7 +246,8 @@ async def browser_action(state: AgentState, runtime: Runtime, role: str, name: s
             )
         for item in records[len(state["evidence"]):]:
             item["metadata"].update(execution_id=state["execution_id"], confirmed_url=observation.source_url)
-            runtime.log.record("evidence", role, "collect", "running", "New evidence collected.",
+            method = "Collected live HTML without page scripts." if observation.text.startswith("HTML capture") else "New evidence collected."
+            runtime.log.record("evidence", role, "collect", "running", method,
                                url=item["source_url"])
         if not observation.text:
             state["evidence"] = records

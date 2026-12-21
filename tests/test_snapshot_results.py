@@ -89,3 +89,24 @@ async def test_mismatched_package_preserves_only_verified_source(app_factory, mo
     assert len(result["claims"]) == 1
     assert "Summary of playwright." in result["final_report"] and "Summary of mcp." not in result["final_report"]
     assert "Version and description for mcp" in result["missing_requirements"]
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("\n  - paragraph [ref=e3]: ", "SUCCESS"),
+    ("", "PARTIAL"),
+])
+async def test_package_summary_needs_confirmed_end(browser, model, tail, expected):
+    from orchestration.config import WorkflowConfig
+    from orchestration.graph import run_orchestrator_execution
+
+    url = SINGLE.split()[-1]
+    heading = '  - heading "langgraph 1.2.3" [level=1] [ref=e1]\n'
+    summary = "  - paragraph [ref=e2]: Build a graph"
+    page = "- main:\n" + heading + summary + tail + ("filler " * 200)
+    browser.responses = [navigate(url), reply("### Snapshot\n" + page)]
+    result = await run_orchestrator_execution(
+        SINGLE, mcp_agent=browser, model=model, config=WorkflowConfig(evidence_chars=320),
+    )
+    assert result.evidence[0]["metadata"]["truncated"]
+    assert result.workflow_status == expected
+    assert not model.prompts

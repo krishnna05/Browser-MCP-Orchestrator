@@ -507,7 +507,7 @@ async function execute(event) {
   try {
     const response = await fetch("/api/v1/runs/stream", {
       method: "POST", headers: executionHeaders(),
-      credentials: "omit", cache: "no-store", redirect: "error",
+      credentials: "same-origin", cache: "no-store", redirect: "error",
       body: payload(), signal: controller.signal,
     });
     if (!response.ok) {
@@ -587,6 +587,12 @@ async function configure() {
     byId("provider").dataset.ready = String(ready);
     byId("provider").textContent = (config.provider || "Provider").toUpperCase() +
       (ready ? " · Locally configured" : runProvider ? " · Examples available" : " · Setup required");
+    if (config.hosted) {
+      document.querySelector(".intro p").textContent = "Try either example on the shared quota. Custom research reads public HTTPS page text without scripts.";
+      byId("provider").textContent = "GROQ · " + (ready ? "Demo ready" : "Key required");
+      byId("key-help").textContent = "Both examples use the shared quota. Custom tasks need your Groq key and direct HTTPS links. The server forwards your key to Groq for this run only.";
+      byId("privacy").textContent = "Private to this browser session · up to 25 runs. Export before the server sleeps or restarts. Inactive sessions expire after an hour.";
+    }
     byId("model").textContent = config.model || "Model unavailable";
     byId("profile-count").textContent = config.single_model ? "Single model · No fallback" :
       (config.configured_profiles || 0) + " configured profiles";

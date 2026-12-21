@@ -58,7 +58,10 @@ def run_key(request: Request) -> RunKey | None:
     providers = request.headers.getlist("x-run-provider")
     if not auth and not providers:
         return None
-    if not local_request(request):
+    hosted = (getattr(request.app.state.runtime, "hosted", False)
+              and request.headers.get("origin") == "https://" + request.headers.get("host", "")
+              and request.headers.get("sec-fetch-site") == "same-origin")
+    if not hosted and not local_request(request):
         raise ApiError(403, "LOCAL_ONLY", "Personal keys require a local, same-origin workspace.")
     match = re.fullmatch(r"Bearer ([!-~]{1,512})", auth[0]) if len(auth) == 1 else None
     if not match or len(providers) != 1 or providers[0] not in ("groq", "openai"):
